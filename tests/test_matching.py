@@ -79,6 +79,13 @@ class TestMatch(unittest.TestCase):
                                             [("vic:rail:ALP", at(MON, "10:00"))])[1], "number")
 
 
+class TestExtraTrains(unittest.TestCase):
+    def test_extra_train_is_named_not_guessed(self):
+        self.assertEqual(TT.match_live_trip("vic:02SUY:_:H:vpt._Sunbury_Z557_20261221", MON),
+                         (None, "extra train not in the timetable"))
+        self.assertEqual(TT.match_live_trip("nonsense", MON), (None, "unrecognised id"))
+
+
 class TestLinkLive(unittest.TestCase):
     def test_link_uses_scheduled_time_from_delay(self):
         trips = {"02-RED--80-WD-7001": live_trip("02-RED--80-WD-7001", MON, scheduled="10:00", delay=180),

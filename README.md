@@ -46,7 +46,15 @@ python -m compass.probe                           # checks the live feed works
 python -m compass "Glenferrie" "Flinders St" --live
 ```
 
-**Tests:** `python -m unittest discover -s tests` (83 tests, no network or key needed)
+**Collect delay history** (Phase 2): leave this running in its own terminal. It polls
+the Metro and V/Line feeds once a minute and stores each train's delay at each stop.
+
+```
+python -m compass.collect          # Ctrl+C to stop
+python -m compass.history          # what has been collected so far
+```
+
+**Tests:** `python -m unittest discover -s tests` (93 tests, no network or key needed)
 
 ## What's built so far
 
@@ -74,6 +82,12 @@ python -m compass "Glenferrie" "Flinders St" --live
   `02-FKN--1-T3-4960` in the file), so trains are matched on line, pattern and train
   number, then confirmed by checking the scheduled times agree. On a first live run,
   116 of 119 trains matched this way and none exactly.
+- **Delay collector:** records the live feed's delay for every train at every stop,
+  for both networks, once a minute (2 calls a minute, far under the limit of 24 per
+  feed). Each stop keeps the latest reading with its scheduled time, so the history
+  can be checked against the timetable. Unlinked trains are kept but marked, and
+  cancellations and skipped stops are stored as such, never as huge delays. A failing
+  feed is logged and retried; collection never stops on its own.
 - **Safe key handling:** keys live only in `.env`; nothing prints, logs or echoes them,
   and error messages from the server are shown with the key blanked out.
 

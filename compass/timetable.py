@@ -370,6 +370,9 @@ class Timetable:
 
     # -- matching live trips whose IDs carry a different timetable version
     TRIP_ID = re.compile(r"^(\d+)-([A-Z]+)--(\d+)-([^-]+)-(\w+)$")
+    # Trains added on the day (not in the published timetable) arrive with IDs like
+    # 'vic:02SUY:_:H:vpt._Sunbury_Z557_20261220': network 02, line SUY, train Z557.
+    ADDED_TRIP_ID = re.compile(r"^vic:(\d\d)([A-Z]+):.*_([A-Za-z0-9]+)_(\d{8})$")
 
     @classmethod
     def trip_key(cls, trip_id):
@@ -410,6 +413,8 @@ class Timetable:
             return trip_id, "exact"
         key = self.trip_key(trip_id)
         if key is None:
+            if self.ADDED_TRIP_ID.match(trip_id or ""):
+                return None, "extra train not in the timetable"
             return None, "unrecognised id"
         running = self.services_on(service_date)
         candidates = [t for t in self._by_key().get(key, [])
