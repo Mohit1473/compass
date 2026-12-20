@@ -52,12 +52,13 @@ def build_zip(path, ptv_ids=False):
                 ["WE", "0", "0", "0", "0", "0", "1", "1", "20261201", "20270301"]]
     calendar_dates = [["service_id", "date", "exception_type"],
                       ["WD", HOLIDAY, "2"], ["WE", HOLIDAY, "1"]]
-    trips = [["route_id", "service_id", "trip_id", "shape_id", "trip_headsign", "direction_id"]]
+    trips = [["route_id", "service_id", "trip_id", "shape_id", "trip_headsign", "direction_id",
+              "block_id"]]
     times = [["trip_id", "arrival_time", "departure_time", "stop_id", "stop_sequence",
               "stop_headsign", "pickup_type", "drop_off_type", "shape_dist_traveled"]]
 
-    def trip(route, service, trip_id, headsign, calls):
-        trips.append([route, service, trip_id, "", headsign, "0"])
+    def trip(route, service, trip_id, headsign, calls, block=""):
+        trips.append([route, service, trip_id, "", headsign, "0", block])
         for seq, (stop, t) in enumerate(calls, 1):
             times.append([trip_id, t, t, stop, seq, "", "0", "0", ""])
 
@@ -80,8 +81,10 @@ def build_zip(path, ptv_ids=False):
     trip("R:BLU:", "WD", "BLU-WD-0", "Delta", [("CEN2", "08:25:00"), ("DEL1", "08:40:00")])
     trip("R:BLU:", "WD", "BLU-WD-1", "Delta", [("CEN2", "08:55:00"), ("DEL1", "09:10:00")])
     # Green ends at Central 08:15; the same train continues as Purple at 08:15 to Foxtrot
-    trip("R:GRN:", "WD", "GRN-WD-0", "Foxtrot", [("ECH1", "08:00:00"), ("CEN1", "08:15:00")])
-    trip("R:PUR:", "WD", "PUR-WD-0", "Foxtrot", [("CEN1", "08:15:00"), ("FOX1", "08:30:00")])
+    trip("R:GRN:", "WD", "GRN-WD-0", "Foxtrot", [("ECH1", "08:00:00"), ("CEN1", "08:15:00")],
+         block="B1")
+    trip("R:PUR:", "WD", "PUR-WD-0", "Foxtrot", [("CEN1", "08:15:00"), ("FOX1", "08:30:00")],
+         block="B1")
     # Replacement bus Alpha -> Central (weekdays)
     trip("R:RED-R:", "WD", "BUS-WD-0", "Central", [("ALP2", "08:05:00"), ("CEN2", "08:45:00")])
 
@@ -92,6 +95,61 @@ def build_zip(path, ptv_ids=False):
         # Same number and pattern in two versions: only the times pick one.
         trip("R:RED:", "WD", "02-RED--1-WD-7002", "Bravo", [("ALP1", "12:00:00"), ("BRA1", "12:10:00")])
         trip("R:RED:", "WD", "02-RED--2-WD-7002", "Bravo", [("ALP1", "12:30:00"), ("BRA1", "12:40:00")])
+
+    with zipfile.ZipFile(path, "w") as z:
+        for name, rows in [("stops.txt", stops), ("routes.txt", routes), ("trips.txt", trips),
+                           ("stop_times.txt", times), ("calendar.txt", calendar),
+                           ("calendar_dates.txt", calendar_dates)]:
+            z.writestr(name, _csv(rows))
+    return path
+
+
+def build_vline_zip(path):
+    """A tiny V/Line feed that shares Central with the Metro fixture.
+
+    Golf -- Central (V/Line, weekdays) and Central -- Hotel. Its weekday service is
+    deliberately called "WD", like Metro's, but runs on Saturdays only, so a build
+    that mixed up the two calendars would show it on the wrong days. V/Line
+    publishes no block IDs, so nothing here is "the same train continuing".
+    """
+    stops = [["stop_id", "stop_name", "stop_lat", "stop_lon", "location_type", "parent_station"],
+             ["vic:rail:GOL", "Golf Railway Station", -38.0, 144.0, "1", ""],
+             ["vic:rail:CEN", "Central Railway Station", -37.8, 144.9, "1", ""],
+             ["vic:rail:HOT", "Hotel Railway Station (Hotel)", -37.5, 145.5, "1", ""],
+             ["GOL1", "Golf Station", -38.0, 144.0, "", "vic:rail:GOL"],
+             ["CENV", "Central Station", -37.8, 144.9, "", "vic:rail:CEN"],
+             ["HOT1", "Hotel Station", -37.5, 145.5, "", "vic:rail:HOT"]]
+    routes = [["route_id", "agency_id", "route_short_name", "route_long_name", "route_type",
+               "route_color", "route_text_color"],
+              ["aus:vic:vic-01-GOL:", "", "Golf", "Golf - Melbourne", "2", "8F1A95", "FFFFFF"],
+              ["aus:vic:vic-01-HOT:", "", "Hotel", "Hotel - Melbourne", "2", "8F1A95", "FFFFFF"]]
+    calendar = [["service_id", "monday", "tuesday", "wednesday", "thursday", "friday",
+                 "saturday", "sunday", "start_date", "end_date"],
+                ["V1", "1", "1", "1", "1", "1", "0", "0", "20261201", "20270301"],
+                ["WD", "0", "0", "0", "0", "0", "1", "0", "20261201", "20270301"]]
+    calendar_dates = [["service_id", "date", "exception_type"]]
+    trips = [["route_id", "service_id", "trip_id", "shape_id", "trip_headsign", "direction_id",
+              "block_id"]]
+    times = [["trip_id", "arrival_time", "departure_time", "stop_id", "stop_sequence"]]
+
+    def trip(route, service, trip_id, headsign, calls):
+        trips.append([route, service, trip_id, "", headsign, "1", ""])
+        for seq, (stop, t) in enumerate(calls, 1):
+            times.append([trip_id, t, t, stop, seq])
+
+    # Arrives Central 08:21: the 08:25 Metro to Delta is too soon for a 5-minute
+    # change between networks, so Golf -> Delta should use the 08:55.
+    trip("aus:vic:vic-01-GOL:", "V1", "01-GOL--1-V1-0001", "Central",
+         [("GOL1", "07:50:00"), ("CENV", "08:21:00")])
+    # Ends at Central 09:00; another V/Line trip starts there at 09:02. No block IDs,
+    # so this is a 2-minute change, not the same train.
+    trip("aus:vic:vic-01-GOL:", "V1", "01-GOL--1-V1-0002", "Central",
+         [("GOL1", "08:30:00"), ("CENV", "09:00:00")])
+    trip("aus:vic:vic-01-HOT:", "V1", "01-HOT--1-V1-0003", "Hotel",
+         [("CENV", "09:02:00"), ("HOT1", "09:40:00")])
+    # Saturday only, under the clashing service name "WD".
+    trip("aus:vic:vic-01-GOL:", "WD", "01-GOL--1-WD-0004", "Central",
+         [("GOL1", "10:00:00"), ("CENV", "10:30:00")])
 
     with zipfile.ZipFile(path, "w") as z:
         for name, rows in [("stops.txt", stops), ("routes.txt", routes), ("trips.txt", trips),

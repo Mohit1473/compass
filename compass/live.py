@@ -25,7 +25,14 @@ from google.transit import gtfs_realtime_pb2
 
 from .config import TZ
 
-BASE = "https://api.opendata.transport.vic.gov.au/opendata/public-transport/gtfs/realtime/v1/metro"
+ROOT = "https://api.opendata.transport.vic.gov.au/opendata/public-transport/gtfs/realtime/v1"
+# Network name -> its path. Each network's feeds have their own rate limit.
+NETWORK_PATHS = {"Metro": "metro", "V/Line": "vline"}
+# Transport Victoria publishes no service-alerts feed for V/Line (only trip updates and
+# vehicle positions), and asking for one is refused, so it isn't requested.
+NETWORK_FEEDS = {"Metro": {"trip_updates", "alerts", "positions"},
+                 "V/Line": {"trip_updates", "positions"}}
+BASE = f"{ROOT}/metro"
 FEEDS = {"trip_updates": "trip-updates", "alerts": "service-alerts",
          "positions": "vehicle-positions"}
 CACHE_SECONDS = 30
@@ -96,6 +103,7 @@ class Alert:
     stop_ids: list
     active: list                      # (start, end) datetimes, either may be None
     url: str = ""
+    network: str = ""
 
     def active_at(self, when):
         if not self.active:
@@ -158,9 +166,13 @@ def parse_alerts(message):
 
 
 class LiveFeed:
-    def __init__(self, api_key, fetch=None, clock=time.monotonic, timeout=10):
+    def __init__(self, api_key, fetch=None, clock=time.monotonic, timeout=10, network="Metro"):
         if not api_key:
             raise LiveError("No live-data key. Add TRANSPORT_VIC_API_KEY to your .env file.")
+        if network not in NETWORK_PATHS:
+            raise ValueError(f"unknown network {network!r}")
+        self.network = network
+        self._base = f"{ROOT}/{NETWORK_PATHS[network]}"
         self._key = api_key
         self._fetch = fetch or self._http
         self._clock = clock
@@ -181,10 +193,10 @@ class LiveFeed:
             detail = self._error_detail(e)
             if e.code == 403 and "1010" in detail:
                 hint = "blocked by the portal's firewall (Cloudflare 1010), not a key problem"
-            raise LiveError(f"live feed returned HTTP {e.code}"
+            raise LiveError(f"{self.network} live feed returned HTTP {e.code}"
                             f"{': ' + hint if hint else ''}{' | server said: ' + detail if detail else ''}")
         except (urllib.error.URLError, TimeoutError) as e:
-            raise LiveError(f"couldn't reach the live feed ({type(e).__name__})")
+            raise LiveError(f"couldn't reach the {self.network} live feed ({type(e).__name__})")
 
     def _error_detail(self, error):
         """A short, key-free summary of what the server said in an error response."""
@@ -215,7 +227,7 @@ class LiveFeed:
             raise LiveError("rate limit reached and nothing cached yet")
         self._calls.append(now)
         try:
-            raw = self._fetch(f"{BASE}/{FEEDS[feed]}")
+            raw = self._fetch(f"{self._base}/{FEEDS[feed]}")
             message = gtfs_realtime_pb2.FeedMessage()
             message.ParseFromString(raw)
         except LiveError:
@@ -235,10 +247,54 @@ class LiveFeed:
         """({trip_id: TripStatus}, feed time)."""
         return self._get("trip_updates", parse_trip_updates)
 
+    @property
+    def has_alerts(self):
+        return "alerts" in NETWORK_FEEDS[self.network]
+
     def alerts(self):
-        """([Alert], feed time)."""
-        return self._get("alerts", parse_alerts)
+        """([Alert], feed time). A network with no alerts feed gives ([], None)."""
+        if not self.has_alerts:
+            return [], None
+        alerts, at = self._get("alerts", parse_alerts)
+        for a in alerts:
+            a.network = self.network
+        return alerts, at
 
     def positions_count(self):
         return self._get("positions", lambda m: sum(1 for e in m.entity
                                                     if e.HasField("vehicle")))
+
+
+class LiveNetworks:
+    """Live data for several networks at once (Metro and V/Line), each with its own
+    feed, cache and rate limit. A network whose feed fails is reported, not fatal."""
+
+    def __init__(self, api_key, networks=tuple(NETWORK_PATHS), **kwargs):
+        self.feeds = [LiveFeed(api_key, network=n, **kwargs) for n in networks]
+
+    def _each(self, method):
+        results, errors = [], {}
+        for feed in self.feeds:
+            try:
+                results.append((feed.network, *getattr(feed, method)()))
+            except LiveError as e:
+                errors[feed.network] = str(e)
+        if not results:
+            raise LiveError("; ".join(errors.values()))
+        return results, errors
+
+    def trip_updates(self):
+        """({trip_id: TripStatus} for every network, oldest feed time, {network: error})."""
+        results, errors = self._each("trip_updates")
+        merged = {}
+        for _, trips, _ in results:
+            merged.update(trips)
+        times = [at for _, _, at in results if at]
+        return merged, (min(times) if times else None), errors
+
+    def alerts(self):
+        """([Alert] for every network, oldest feed time, {network: error})."""
+        results, errors = self._each("alerts")
+        times = [at for _, _, at in results if at]
+        return [a for _, alerts, _ in results for a in alerts], \
+            (min(times) if times else None), errors

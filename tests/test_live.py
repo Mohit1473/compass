@@ -314,3 +314,56 @@ class ErrorDetailTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class NetworkFeedTests(unittest.TestCase):
+    def test_vline_uses_its_own_path_and_label(self):
+        urls = []
+        def fetch(url):
+            urls.append(url)
+            return trip_updates(("01-GEL--1-T2-8001", [("S1", 1, 60, False)], False))
+        trips, _ = LiveFeed(KEY, fetch, network="V/Line").trip_updates()
+        self.assertTrue(urls[0].endswith("/vline/trip-updates"))
+        self.assertIn("01-GEL--1-T2-8001", trips)
+
+    def test_unknown_network_refused(self):
+        with self.assertRaises(ValueError):
+            LiveFeed(KEY, network="Tram")
+
+    def test_both_networks_merged_and_one_failure_reported(self):
+        from compass.live import LiveNetworks
+        def fetch(url):
+            if "/vline/" in url:
+                raise LiveError("V/Line live feed returned HTTP 503")
+            return trip_updates(("02-FKN--1-T2-1000", [("S1", 1, 0, False)], False))
+        both = LiveNetworks(KEY, fetch=fetch)
+        trips, _, errors = both.trip_updates()
+        self.assertEqual(list(trips), ["02-FKN--1-T2-1000"])
+        self.assertIn("V/Line", errors)
+
+    def test_all_networks_failing_raises(self):
+        from compass.live import LiveNetworks
+        def fetch(url):
+            raise LiveError("down")
+        with self.assertRaises(LiveError):
+            LiveNetworks(KEY, fetch=fetch).trip_updates()
+
+    def test_vline_alerts_not_requested(self):
+        calls = []
+        feed = LiveFeed(KEY, lambda url: calls.append(url), network="V/Line")
+        self.assertEqual(feed.alerts(), ([], None))
+        self.assertEqual(calls, [])
+
+    def test_alerts_tagged_with_network(self):
+        from compass.live import LiveNetworks
+        def fetch(url):
+            if url.endswith("service-alerts"):
+                return alerts(("A1", "Minor delays", "Signal fault", "R", None, None))
+            return trip_updates()
+        urls = []
+        def logged(url):
+            urls.append(url)
+            return fetch(url)
+        found, _, _ = LiveNetworks(KEY, fetch=logged).alerts()
+        self.assertEqual([a.network for a in found], ["Metro"])
+        self.assertFalse(any("/vline/" in u for u in urls))   # V/Line has no alerts feed

@@ -1,6 +1,6 @@
-"""Melbourne's Metro Trains timetable, from the public GTFS download.
+"""Melbourne's train timetable (Metro and V/Line), from the public GTFS download.
 
-`build()` turns the GTFS zip into a small SQLite database (data/timetable.db) holding
+`build()` turns one or more GTFS zips (Metro is folder 2, V/Line folder 1) into a small SQLite database (data/timetable.db) holding
 only what Compass needs: stations, platforms, lines, trips, stop times and the service
 calendar. `Timetable` answers questions against it: which station did the user mean,
 and which trains run from A to B after a given time.
@@ -14,6 +14,9 @@ GTFS details handled here:
   on daylight-saving change days.
 * Which services run on a date comes from calendar.txt, adjusted by the additions and
   removals in calendar_dates.txt (public holidays, works).
+* Metro and V/Line share station IDs (vic:rail:SSS is Southern Cross in both), so a
+  change between networks is just a change at a station. Their service IDs clash, so
+  when several feeds are built together each feed's are prefixed ("01:T2_1").
 """
 import csv
 import difflib
@@ -33,19 +36,26 @@ CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT);
 CREATE TABLE stations (station_id TEXT PRIMARY KEY, name TEXT NOT NULL, lat REAL, lon REAL);
 CREATE TABLE stops (stop_id TEXT PRIMARY KEY, station_id TEXT, name TEXT, platform TEXT);
 CREATE TABLE routes (route_id TEXT PRIMARY KEY, line TEXT NOT NULL, long_name TEXT,
-                     replacement INTEGER NOT NULL, colour TEXT);
+                     replacement INTEGER NOT NULL, colour TEXT, network TEXT NOT NULL);
 CREATE TABLE trips (trip_id TEXT PRIMARY KEY, route_id TEXT NOT NULL, service_id TEXT NOT NULL,
-                    headsign TEXT, direction INTEGER);
+                    headsign TEXT, direction INTEGER, block_id TEXT);
 CREATE TABLE stop_times (trip_id TEXT NOT NULL, seq INTEGER NOT NULL, stop_id TEXT NOT NULL,
                          station_id TEXT, arr INTEGER NOT NULL, dep INTEGER NOT NULL);
 CREATE TABLE services (service_id TEXT PRIMARY KEY, days TEXT NOT NULL, start TEXT, end TEXT);
 CREATE TABLE service_dates (service_id TEXT NOT NULL, date TEXT NOT NULL, kind INTEGER NOT NULL);
+CREATE TABLE hubs (station_id TEXT PRIMARY KEY, lines INTEGER NOT NULL);
 """
 INDEXES = """
 CREATE INDEX st_station_dep ON stop_times (station_id, dep);
 CREATE INDEX st_trip_seq ON stop_times (trip_id, seq);
 CREATE INDEX sd_date ON service_dates (date);
 """
+# A station served by at least this many lines counts as an interchange.
+HUB_MIN_LINES = 4
+
+# Feed number in PTV route IDs ("aus:vic:vic-01-ART:") -> network name.
+NETWORKS = {"01": "V/Line", "02": "Metro"}
+
 WANTED = ("routes.txt", "stops.txt", "trips.txt", "stop_times.txt", "calendar.txt",
           "calendar_dates.txt")
 
@@ -64,77 +74,59 @@ def seconds(hhmmss):
 
 
 def short_name(name):
-    """'Flinders Street Railway Station' -> 'Flinders Street'."""
-    return re.sub(r"\s+(Railway\s+)?Station$", "", name.strip())
+    """'Flinders Street Railway Station' -> 'Flinders Street';
+    'St Albans Railway Station (St Albans)' -> 'St Albans'."""
+    name = re.sub(r"\s*\([^)]*\)$", "", name.strip())
+    return re.sub(r"\s+(Railway\s+)?Station$", "", name)
+
+
+def feed_code(route_ids):
+    """'01' for V/Line, '02' for Metro, from the route IDs; '' if they don't say."""
+    for rid in route_ids:
+        m = re.search(r"vic-(\d\d)-", rid)
+        if m:
+            return m[1]
+    return ""
 
 
 # ---- building ------------------------------------------------------------------
-def build(zip_path, db_path):
-    """Build the timetable database from a GTFS zip. Returns a summary dict."""
-    zip_path, db_path = Path(zip_path), Path(db_path)
+def build(zip_paths, db_path):
+    """Build the timetable database from one GTFS zip or a list of them (Metro and
+    V/Line together). Returns a summary dict."""
+    if isinstance(zip_paths, (str, Path)):
+        zip_paths = [zip_paths]
+    zip_paths, db_path = [Path(z) for z in zip_paths], Path(db_path)
     tmp = db_path.with_suffix(".building")
     tmp.unlink(missing_ok=True)
-    with zipfile.ZipFile(zip_path) as z:
-        missing = [n for n in WANTED if n not in z.namelist()]
-        if missing:
-            raise ValueError(f"not a GTFS zip, missing: {', '.join(missing)}")
-
-        def rows(name):
-            with z.open(name) as f:
-                yield from csv.DictReader(io.TextIOWrapper(f, encoding="utf-8-sig"))
-
+    many = len(zip_paths) > 1
+    try:
         with closing(sqlite3.connect(tmp)) as db:
             db.executescript(SCHEMA)
-            stop_station = {}
-            stations = {}
-            for r in rows("stops.txt"):
-                if r.get("location_type") == "1":
-                    stations[r["stop_id"]] = (r["stop_id"], short_name(r["stop_name"]),
-                                              float(r["stop_lat"]), float(r["stop_lon"]))
-            stops = []
-            for r in rows("stops.txt"):
-                if r.get("location_type", "") in ("", "0"):
-                    parent = r.get("parent_station") or None
-                    stop_station[r["stop_id"]] = parent
-                    stops.append((r["stop_id"], parent, r["stop_name"], r.get("platform_code")))
-            db.executemany("INSERT INTO stops VALUES (?,?,?,?)", stops)
-            db.executemany("INSERT INTO routes VALUES (?,?,?,?,?)", [
-                (r["route_id"], r["route_short_name"] if "-R:" not in r["route_id"]
-                 else r["route_long_name"].replace(" Line", ""), r["route_long_name"],
-                 1 if "-R:" in r["route_id"] or "Replacement" in r["route_short_name"] else 0,
-                 r.get("route_color")) for r in rows("routes.txt")])
-            db.executemany("INSERT INTO trips VALUES (?,?,?,?,?)", [
-                (r["trip_id"], r["route_id"], r["service_id"], r.get("trip_headsign"),
-                 int(r["direction_id"]) if r.get("direction_id") else None)
-                for r in rows("trips.txt")])
-            used = set()
-            batch = []
-            for r in rows("stop_times.txt"):
-                station = stop_station.get(r["stop_id"])
-                used.add(station)
-                batch.append((r["trip_id"], int(r["stop_sequence"]), r["stop_id"], station,
-                              seconds(r["arrival_time"]), seconds(r["departure_time"])))
-                if len(batch) >= 50_000:
-                    db.executemany("INSERT INTO stop_times VALUES (?,?,?,?,?,?)", batch)
-                    batch.clear()
-            db.executemany("INSERT INTO stop_times VALUES (?,?,?,?,?,?)", batch)
+            stations, used, starts, ends, networks = {}, set(), [], [], []
+            for index, zip_path in enumerate(zip_paths):
+                with zipfile.ZipFile(zip_path) as z:
+                    missing = [n for n in WANTED if n not in z.namelist()]
+                    if missing:
+                        raise ValueError(f"{zip_path.name} is not a GTFS zip, missing: "
+                                         f"{', '.join(missing)}")
+                    network = _load_feed(z, db, index, many, stations, used, starts, ends)
+                    networks.append(network)
             db.executemany("INSERT INTO stations VALUES (?,?,?,?)",
                            [v for k, v in stations.items() if k in used])
-            day_cols = ("monday", "tuesday", "wednesday", "thursday", "friday", "saturday",
-                        "sunday")
-            cal = list(rows("calendar.txt"))
-            db.executemany("INSERT INTO services VALUES (?,?,?,?)", [
-                (r["service_id"], "".join(r[d] for d in day_cols), r["start_date"],
-                 r["end_date"]) for r in cal])
-            db.executemany("INSERT INTO service_dates VALUES (?,?,?)", [
-                (r["service_id"], r["date"], int(r["exception_type"]))
-                for r in rows("calendar_dates.txt")])
             db.executescript(INDEXES)
-            valid_from = min(r["start_date"] for r in cal) if cal else ""
-            valid_to = max(r["end_date"] for r in cal) if cal else ""
+            # Interchanges: stations served by several lines. Two-change trips only
+            # change at these, which keeps the search fast and the advice sensible.
+            db.execute(
+                "INSERT INTO hubs SELECT st.station_id, COUNT(DISTINCT r.line) FROM stop_times st"
+                " JOIN trips t USING (trip_id) JOIN routes r USING (route_id)"
+                " WHERE r.replacement = 0 AND st.station_id IS NOT NULL"
+                " GROUP BY st.station_id HAVING COUNT(DISTINCT r.line) >= ?", (HUB_MIN_LINES,))
             summary = {
-                "source": zip_path.name, "built_at": datetime.now(TZ).isoformat(timespec="seconds"),
-                "valid_from": valid_from, "valid_to": valid_to,
+                "source": ", ".join(z.parent.name + "/" + z.name for z in zip_paths),
+                "networks": ", ".join(networks),
+                "built_at": datetime.now(TZ).isoformat(timespec="seconds"),
+                "valid_from": max(starts) if starts else "",   # dates every feed covers
+                "valid_to": min(ends) if ends else "",
                 "stations": len([k for k in stations if k in used]),
                 "trips": db.execute("SELECT COUNT(*) FROM trips").fetchone()[0],
                 "stop_times": db.execute("SELECT COUNT(*) FROM stop_times").fetchone()[0],
@@ -142,8 +134,70 @@ def build(zip_path, db_path):
             db.executemany("INSERT INTO meta VALUES (?,?)",
                            [(k, str(v)) for k, v in summary.items()])
             db.commit()
+    except BaseException:
+        tmp.unlink(missing_ok=True)
+        raise
     tmp.replace(db_path)
     return summary
+
+
+def _load_feed(z, db, index, many, stations, used, starts, ends):
+    """Load one GTFS zip into the open database. Returns its network name."""
+    def rows(name):
+        with z.open(name) as f:
+            yield from csv.DictReader(io.TextIOWrapper(f, encoding="utf-8-sig"))
+
+    routes = list(rows("routes.txt"))
+    code = feed_code(r["route_id"] for r in routes)
+    network = NETWORKS.get(code, "Metro" if index == 0 else f"Network {index + 1}")
+    prefix = f"{code or index + 1}:" if many else ""
+
+    stop_station = {}
+    for r in rows("stops.txt"):
+        if r.get("location_type") == "1":
+            stations.setdefault(r["stop_id"], (r["stop_id"], short_name(r["stop_name"]),
+                                               float(r["stop_lat"]), float(r["stop_lon"])))
+    stops = []
+    for r in rows("stops.txt"):
+        if r.get("location_type", "") in ("", "0"):
+            parent = r.get("parent_station") or None
+            stop_station[r["stop_id"]] = parent
+            stops.append((r["stop_id"], parent, r["stop_name"], r.get("platform_code") or None))
+    # Platforms both networks use appear in both feeds: keep the first copy.
+    db.executemany("INSERT OR IGNORE INTO stops VALUES (?,?,?,?)", stops)
+    db.executemany("INSERT INTO routes VALUES (?,?,?,?,?,?)", [
+        (r["route_id"], r["route_short_name"] if "-R:" not in r["route_id"]
+         else r["route_long_name"].replace(" Line", ""), r["route_long_name"],
+         1 if "-R:" in r["route_id"] or "Replacement" in r["route_short_name"] else 0,
+         r.get("route_color"), network) for r in routes])
+    # block_id names the physical train; feeds are prefixed so blocks never collide.
+    db.executemany("INSERT INTO trips VALUES (?,?,?,?,?,?)", [
+        (r["trip_id"], r["route_id"], prefix + r["service_id"], r.get("trip_headsign"),
+         int(r["direction_id"]) if r.get("direction_id") else None,
+         (prefix + r["block_id"]) if r.get("block_id") else None)
+        for r in rows("trips.txt")])
+    batch = []
+    for r in rows("stop_times.txt"):
+        station = stop_station.get(r["stop_id"])
+        used.add(station)
+        batch.append((r["trip_id"], int(r["stop_sequence"]), r["stop_id"], station,
+                      seconds(r["arrival_time"]), seconds(r["departure_time"])))
+        if len(batch) >= 50_000:
+            db.executemany("INSERT INTO stop_times VALUES (?,?,?,?,?,?)", batch)
+            batch.clear()
+    db.executemany("INSERT INTO stop_times VALUES (?,?,?,?,?,?)", batch)
+    day_cols = ("monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday")
+    cal = list(rows("calendar.txt"))
+    db.executemany("INSERT INTO services VALUES (?,?,?,?)", [
+        (prefix + r["service_id"], "".join(r[d] for d in day_cols), r["start_date"],
+         r["end_date"]) for r in cal])
+    db.executemany("INSERT INTO service_dates VALUES (?,?,?)", [
+        (prefix + r["service_id"], r["date"], int(r["exception_type"]))
+        for r in rows("calendar_dates.txt")])
+    if cal:
+        starts.append(min(r["start_date"] for r in cal))
+        ends.append(max(r["end_date"] for r in cal))
+    return network
 
 
 # ---- querying ------------------------------------------------------------------
@@ -173,6 +227,8 @@ class Leg:
     to_station_id: str = ""
     from_seq: int = 0                # stop sequence at each end, for live delays
     to_seq: int = 0
+    network: str = "Metro"           # "Metro" or "V/Line"
+    block_id: str | None = None      # the physical train, when the timetable says
 
 
 @dataclass(frozen=True)
@@ -198,9 +254,19 @@ class Journey:
     @property
     def stays_on(self):
         """True when a 'change' is the same train continuing under a new trip number,
-        as Metro Tunnel trains do at Town Hall in the timetable data."""
-        return [a.last_stop and b.first_stop and (b.departs - a.arrives) <= timedelta(minutes=3)
-                for a, b in zip(self.legs, self.legs[1:])]
+        as Metro Tunnel trains do at Town Hall in the timetable data.
+
+        Proof is the timetable's block_id (the physical train): both trips must share
+        it. Only when neither trip has one does a Metro end-to-start within 3 minutes
+        count. V/Line publishes no blocks, so a V/Line 'change' is always a change."""
+        out = []
+        for a, b in zip(self.legs, self.legs[1:]):
+            joined = a.last_stop and b.first_stop and (b.departs - a.arrives) <= timedelta(minutes=3)
+            if a.block_id or b.block_id:
+                out.append(joined and a.block_id == b.block_id)
+            else:
+                out.append(joined and a.network == b.network == "Metro")
+        return out
 
     # Single-leg conveniences
     @property
@@ -266,6 +332,9 @@ class Timetable:
     def station(self, station_id):
         return next((s for s in self._stations if s.station_id == station_id), None)
 
+    # Below this a match is a guess ("airport" -> "Aircraft"), so it isn't offered.
+    MIN_MATCH = 0.65
+
     def find_station(self, text, limit=5):
         """Best matches for what someone typed, best first, as (station, score 0-1).
         Handles 'Flinders St', 'flinders street station', common nicknames and typos."""
@@ -285,7 +354,7 @@ class Timetable:
                 score = difflib.SequenceMatcher(None, query, norm).ratio() * 0.85
             scored.append((score, station))
         scored.sort(key=lambda x: (-x[0], x[1].name))
-        return [(s, round(score, 3)) for score, s in scored[:limit] if score >= 0.5]
+        return [(s, round(score, 3)) for score, s in scored[:limit] if score >= self.MIN_MATCH]
 
     def stop_ids(self, station_id):
         """Platform stop IDs of a station (live updates may name any of them)."""
@@ -394,6 +463,10 @@ class Timetable:
 
     # -- journeys
     MIN_CHANGE = timedelta(minutes=2)
+    # Changing between Metro and V/Line usually means a different part of the station
+    # (and at Southern Cross, a long walk), so allow more time.
+    MIN_CROSS_NETWORK_CHANGE = timedelta(minutes=5)
+    TWO_CHANGE_WHEN_NOTHING_WITHIN = timedelta(minutes=30)
 
     def _legs(self, origin_id, destination_id, after, window_minutes, limit,
               include_replacement=True):
@@ -412,7 +485,7 @@ class Timetable:
             marks = ",".join("?" * len(services))
             sql = (
                 "SELECT o.trip_id, o.dep, MIN(d.arr) AS arr, o.seq AS o_seq, MIN(d.seq) AS d_seq,"
-                " t.headsign, r.line, r.replacement,"
+                " t.headsign, t.block_id, r.line, r.replacement, r.network,"
                 " s.platform, o.seq = (SELECT MIN(seq) FROM stop_times f"
                 "   WHERE f.trip_id = o.trip_id) AS first_stop,"
                 " MAX(d.seq) = (SELECT MAX(seq) FROM stop_times l"
@@ -437,7 +510,7 @@ class Timetable:
                     r["trip_id"], r["line"], r["headsign"] or "", bool(r["replacement"]),
                     o_name, d_name, departs, arrives, r["platform"] or "", service_date,
                     bool(r["first_stop"]), bool(r["last_stop"]), origin_id, destination_id,
-                    r["o_seq"], r["d_seq"])
+                    r["o_seq"], r["d_seq"], r["network"], r["block_id"])
         return sorted(found.values(), key=lambda leg: (leg.departs, leg.arrives))[:limit]
 
     def _feeders(self, destination_id):
@@ -480,10 +553,57 @@ class Timetable:
         out.sort(key=lambda x: x[0])
         return out[:limit]
 
+    @property
+    def hubs(self):
+        """Interchange stations (served by several lines), from the build."""
+        if getattr(self, "_hubs", None) is None:
+            try:
+                self._hubs = {r[0] for r in self.db.execute("SELECT station_id FROM hubs")}
+            except sqlite3.OperationalError:          # a database built before hubs existed
+                self._hubs = set()
+        return self._hubs
+
+    def _gap_ok(self, leg1, leg2):
+        """Is there time to change from leg1 to leg2 (or is it the same train)?"""
+        if Journey((leg1, leg2)).stays_on[0]:
+            return True
+        needed = (self.MIN_CHANGE if leg1.network == leg2.network
+                  else self.MIN_CROSS_NETWORK_CHANGE)
+        return leg2.departs - leg1.arrives >= needed
+
+    def _two_change(self, origin_id, destination_id, after, window_minutes,
+                    include_replacement, departures=10):
+        """Trips with two changes, changing first at an interchange: e.g. V/Line from
+        Deer Park to Footscray, Metro to Flinders Street, Metro to Richmond."""
+        found, tried = [], {}
+        for _, calls in self._departures(origin_id, after, window_minutes, departures,
+                                         include_replacement):
+            for station_id, arrives in calls:
+                if station_id in (origin_id, destination_id) or station_id not in self.hubs:
+                    continue
+                first = [leg for leg in self._legs(origin_id, station_id, after, window_minutes,
+                                                   departures * 2, include_replacement)
+                         if leg.arrives == arrives]
+                if not first:
+                    continue
+                leg1 = first[0]
+                key = (station_id, leg1.arrives, leg1.network)
+                if key not in tried:
+                    rest = self.journeys(station_id, destination_id, leg1.arrives,
+                                         window_minutes=90, limit=4,
+                                         include_replacement=include_replacement,
+                                         max_changes=1)
+                    tried[key] = next((j for j in rest if j.changes == 1
+                                       and self._gap_ok(leg1, j.legs[0])), None)
+                if tried[key]:
+                    found.append(Journey((leg1,) + tried[key].legs))
+        return found
+
     def journeys(self, origin_id, destination_id, after, window_minutes=120, limit=5,
-                 include_replacement=True, max_changes=1):
+                 include_replacement=True, max_changes=2):
         """Ways to get from origin to destination leaving at or after `after` (an aware
-        datetime): direct trains, and (if max_changes >= 1) trips with one change.
+        datetime): direct trains, trips with one change and (if max_changes >= 2) with
+        two, the first at an interchange.
         Returns the journeys no other option beats (leaves no earlier, arrives no later,
         no more changes), soonest departure first."""
         if after.tzinfo is None:
@@ -508,26 +628,32 @@ class Timetable:
                     leg1 = first[0]
                     # Allow no gap only when the same train carries on under a new number.
                     seconds = self._legs(station_id, destination_id, leg1.arrives,
-                                         90, 3, include_replacement)
+                                         90, 8, include_replacement)
                     for leg2 in seconds:
                         if leg2.trip_id == leg1.trip_id:
                             continue
-                        continuing = leg1.last_stop and leg2.first_stop
-                        if continuing or leg2.departs - leg1.arrives >= self.MIN_CHANGE:
+                        if self._gap_ok(leg1, leg2):
                             candidate = Journey((leg1, leg2))
                             if best is None or candidate.arrives < best.arrives:
                                 best = candidate
                             break
                 if best:
                     options.append(best)
+        # Two changes only when nothing simpler leaves soon (typical of V/Line towns
+        # and outer suburbs); city trips almost never need them, and the search costs.
+        soon = after + self.TWO_CHANGE_WHEN_NOTHING_WITHIN
+        if max_changes >= 2 and not any(j.departs <= soon for j in self._best(options)):
+            options += self._two_change(origin_id, destination_id, after, window_minutes,
+                                        include_replacement)
         return self._best(options)[:limit]
 
     @staticmethod
     def _best(options):
         """Drop journeys another option beats on every count."""
         unique = {}
-        for j in options:
-            unique.setdefault(tuple((leg.trip_id, leg.departs) for leg in j.legs), j)
+        for j in sorted(options, key=lambda j: j.changes):
+            # Same times and number of changes by another route: keep the first found.
+            unique.setdefault((j.departs, j.arrives, j.changes), j)
         options = list(unique.values())
         keep = []
         for j in options:
