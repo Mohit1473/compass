@@ -1,0 +1,554 @@
+"""Melbourne's Metro Trains timetable, from the public GTFS download.
+
+`build()` turns the GTFS zip into a small SQLite database (data/timetable.db) holding
+only what Compass needs: stations, platforms, lines, trips, stop times and the service
+calendar. `Timetable` answers questions against it: which station did the user mean,
+and which trains run from A to B after a given time.
+
+GTFS details handled here:
+* A station ("Flinders Street Railway Station") has many stops, one per platform.
+  Compass works with stations; platforms are kept for display.
+* Times can pass 24:00 ("28:37:00" is 4:37 am the next day) for trips that start
+  before midnight, so a query for 1 am also checks the previous day's services.
+* A trip's times count from "noon minus 12 hours" on its service day, which matters
+  on daylight-saving change days.
+* Which services run on a date comes from calendar.txt, adjusted by the additions and
+  removals in calendar_dates.txt (public holidays, works).
+"""
+import csv
+import difflib
+import io
+import re
+import sqlite3
+import zipfile
+from contextlib import closing
+from dataclasses import dataclass
+from datetime import date, datetime, timedelta, timezone
+from pathlib import Path
+
+from .config import TZ
+
+SCHEMA = """
+CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT);
+CREATE TABLE stations (station_id TEXT PRIMARY KEY, name TEXT NOT NULL, lat REAL, lon REAL);
+CREATE TABLE stops (stop_id TEXT PRIMARY KEY, station_id TEXT, name TEXT, platform TEXT);
+CREATE TABLE routes (route_id TEXT PRIMARY KEY, line TEXT NOT NULL, long_name TEXT,
+                     replacement INTEGER NOT NULL, colour TEXT);
+CREATE TABLE trips (trip_id TEXT PRIMARY KEY, route_id TEXT NOT NULL, service_id TEXT NOT NULL,
+                    headsign TEXT, direction INTEGER);
+CREATE TABLE stop_times (trip_id TEXT NOT NULL, seq INTEGER NOT NULL, stop_id TEXT NOT NULL,
+                         station_id TEXT, arr INTEGER NOT NULL, dep INTEGER NOT NULL);
+CREATE TABLE services (service_id TEXT PRIMARY KEY, days TEXT NOT NULL, start TEXT, end TEXT);
+CREATE TABLE service_dates (service_id TEXT NOT NULL, date TEXT NOT NULL, kind INTEGER NOT NULL);
+"""
+INDEXES = """
+CREATE INDEX st_station_dep ON stop_times (station_id, dep);
+CREATE INDEX st_trip_seq ON stop_times (trip_id, seq);
+CREATE INDEX sd_date ON service_dates (date);
+"""
+WANTED = ("routes.txt", "stops.txt", "trips.txt", "stop_times.txt", "calendar.txt",
+          "calendar_dates.txt")
+
+# Everyday names people use that differ from the official station names.
+ALIASES = {
+    "the city": "Flinders Street", "city": "Flinders Street", "flinders": "Flinders Street",
+    "spencer street": "Southern Cross", "southern x": "Southern Cross",
+    "melb central": "Melbourne Central", "mc": "Melbourne Central",
+    "jolimont mcg": "Jolimont", "mcg": "Jolimont",
+}
+
+
+def seconds(hhmmss):
+    h, m, s = (int(x) for x in hhmmss.strip().split(":"))
+    return h * 3600 + m * 60 + s
+
+
+def short_name(name):
+    """'Flinders Street Railway Station' -> 'Flinders Street'."""
+    return re.sub(r"\s+(Railway\s+)?Station$", "", name.strip())
+
+
+# ---- building ------------------------------------------------------------------
+def build(zip_path, db_path):
+    """Build the timetable database from a GTFS zip. Returns a summary dict."""
+    zip_path, db_path = Path(zip_path), Path(db_path)
+    tmp = db_path.with_suffix(".building")
+    tmp.unlink(missing_ok=True)
+    with zipfile.ZipFile(zip_path) as z:
+        missing = [n for n in WANTED if n not in z.namelist()]
+        if missing:
+            raise ValueError(f"not a GTFS zip, missing: {', '.join(missing)}")
+
+        def rows(name):
+            with z.open(name) as f:
+                yield from csv.DictReader(io.TextIOWrapper(f, encoding="utf-8-sig"))
+
+        with closing(sqlite3.connect(tmp)) as db:
+            db.executescript(SCHEMA)
+            stop_station = {}
+            stations = {}
+            for r in rows("stops.txt"):
+                if r.get("location_type") == "1":
+                    stations[r["stop_id"]] = (r["stop_id"], short_name(r["stop_name"]),
+                                              float(r["stop_lat"]), float(r["stop_lon"]))
+            stops = []
+            for r in rows("stops.txt"):
+                if r.get("location_type", "") in ("", "0"):
+                    parent = r.get("parent_station") or None
+                    stop_station[r["stop_id"]] = parent
+                    stops.append((r["stop_id"], parent, r["stop_name"], r.get("platform_code")))
+            db.executemany("INSERT INTO stops VALUES (?,?,?,?)", stops)
+            db.executemany("INSERT INTO routes VALUES (?,?,?,?,?)", [
+                (r["route_id"], r["route_short_name"] if "-R:" not in r["route_id"]
+                 else r["route_long_name"].replace(" Line", ""), r["route_long_name"],
+                 1 if "-R:" in r["route_id"] or "Replacement" in r["route_short_name"] else 0,
+                 r.get("route_color")) for r in rows("routes.txt")])
+            db.executemany("INSERT INTO trips VALUES (?,?,?,?,?)", [
+                (r["trip_id"], r["route_id"], r["service_id"], r.get("trip_headsign"),
+                 int(r["direction_id"]) if r.get("direction_id") else None)
+                for r in rows("trips.txt")])
+            used = set()
+            batch = []
+            for r in rows("stop_times.txt"):
+                station = stop_station.get(r["stop_id"])
+                used.add(station)
+                batch.append((r["trip_id"], int(r["stop_sequence"]), r["stop_id"], station,
+                              seconds(r["arrival_time"]), seconds(r["departure_time"])))
+                if len(batch) >= 50_000:
+                    db.executemany("INSERT INTO stop_times VALUES (?,?,?,?,?,?)", batch)
+                    batch.clear()
+            db.executemany("INSERT INTO stop_times VALUES (?,?,?,?,?,?)", batch)
+            db.executemany("INSERT INTO stations VALUES (?,?,?,?)",
+                           [v for k, v in stations.items() if k in used])
+            day_cols = ("monday", "tuesday", "wednesday", "thursday", "friday", "saturday",
+                        "sunday")
+            cal = list(rows("calendar.txt"))
+            db.executemany("INSERT INTO services VALUES (?,?,?,?)", [
+                (r["service_id"], "".join(r[d] for d in day_cols), r["start_date"],
+                 r["end_date"]) for r in cal])
+            db.executemany("INSERT INTO service_dates VALUES (?,?,?)", [
+                (r["service_id"], r["date"], int(r["exception_type"]))
+                for r in rows("calendar_dates.txt")])
+            db.executescript(INDEXES)
+            valid_from = min(r["start_date"] for r in cal) if cal else ""
+            valid_to = max(r["end_date"] for r in cal) if cal else ""
+            summary = {
+                "source": zip_path.name, "built_at": datetime.now(TZ).isoformat(timespec="seconds"),
+                "valid_from": valid_from, "valid_to": valid_to,
+                "stations": len([k for k in stations if k in used]),
+                "trips": db.execute("SELECT COUNT(*) FROM trips").fetchone()[0],
+                "stop_times": db.execute("SELECT COUNT(*) FROM stop_times").fetchone()[0],
+            }
+            db.executemany("INSERT INTO meta VALUES (?,?)",
+                           [(k, str(v)) for k, v in summary.items()])
+            db.commit()
+    tmp.replace(db_path)
+    return summary
+
+
+# ---- querying ------------------------------------------------------------------
+@dataclass(frozen=True)
+class Station:
+    station_id: str
+    name: str
+    lat: float
+    lon: float
+
+
+@dataclass(frozen=True)
+class Leg:
+    trip_id: str
+    line: str
+    headsign: str
+    replacement_bus: bool
+    from_station: str
+    to_station: str
+    departs: datetime
+    arrives: datetime
+    platform: str
+    service_date: date
+    first_stop: bool = False         # the trip starts here
+    last_stop: bool = False          # the trip ends here
+    from_station_id: str = ""
+    to_station_id: str = ""
+    from_seq: int = 0                # stop sequence at each end, for live delays
+    to_seq: int = 0
+
+
+@dataclass(frozen=True)
+class Journey:
+    legs: tuple
+
+    @property
+    def departs(self):
+        return self.legs[0].departs
+
+    @property
+    def arrives(self):
+        return self.legs[-1].arrives
+
+    @property
+    def minutes(self):
+        return round((self.arrives - self.departs).total_seconds() / 60)
+
+    @property
+    def changes(self):
+        return len(self.legs) - 1
+
+    @property
+    def stays_on(self):
+        """True when a 'change' is the same train continuing under a new trip number,
+        as Metro Tunnel trains do at Town Hall in the timetable data."""
+        return [a.last_stop and b.first_stop and (b.departs - a.arrives) <= timedelta(minutes=3)
+                for a, b in zip(self.legs, self.legs[1:])]
+
+    # Single-leg conveniences
+    @property
+    def trip_id(self):
+        return self.legs[0].trip_id
+
+    @property
+    def line(self):
+        return self.legs[0].line
+
+    @property
+    def headsign(self):
+        return self.legs[0].headsign
+
+    @property
+    def platform(self):
+        return self.legs[0].platform
+
+    @property
+    def replacement_bus(self):
+        return any(leg.replacement_bus for leg in self.legs)
+
+    @property
+    def service_date(self):
+        return self.legs[0].service_date
+
+
+def _normalise(text):
+    text = text.lower().strip()
+    text = re.sub(r"[^a-z0-9 ]", " ", text)
+    text = re.sub(r"\b(railway station|train station|station|stn)\b", " ", text)
+    text = re.sub(r"\bst\b", "street", text)
+    text = re.sub(r"\bnth\b", "north", text)
+    return re.sub(r"\s+", " ", text).strip()
+
+
+def service_day_start(service_date):
+    """When a GTFS service day starts counting: noon minus 12 hours, local time.
+    Usually midnight, but correct on daylight-saving change days too."""
+    noon = datetime(service_date.year, service_date.month, service_date.day, 12, tzinfo=TZ)
+    return noon.astimezone(timezone.utc) - timedelta(hours=12)
+
+
+class Timetable:
+    def __init__(self, db_path):
+        self.path = Path(db_path)
+        if not self.path.exists():
+            raise FileNotFoundError(
+                f"No timetable at {self.path}. Build it first: python -m compass.build <zip>")
+        self.db = sqlite3.connect(f"file:{self.path}?mode=ro", uri=True,
+                                  check_same_thread=False)
+        self.db.row_factory = sqlite3.Row
+        self.meta = dict(self.db.execute("SELECT key, value FROM meta").fetchall())
+        self._stations = [Station(r["station_id"], r["name"], r["lat"], r["lon"])
+                          for r in self.db.execute("SELECT * FROM stations ORDER BY name")]
+        self._by_norm = {_normalise(s.name): s for s in self._stations}
+
+    # -- stations
+    @property
+    def stations(self):
+        return list(self._stations)
+
+    def station(self, station_id):
+        return next((s for s in self._stations if s.station_id == station_id), None)
+
+    def find_station(self, text, limit=5):
+        """Best matches for what someone typed, best first, as (station, score 0-1).
+        Handles 'Flinders St', 'flinders street station', common nicknames and typos."""
+        query = _normalise(text)
+        if not query:
+            return []
+        query = _normalise(ALIASES.get(query, query))
+        scored = []
+        for norm, station in self._by_norm.items():
+            if norm == query:
+                score = 1.0
+            elif norm.startswith(query) or query.startswith(norm):
+                score = 0.9 - 0.01 * abs(len(norm) - len(query))
+            elif query in norm:
+                score = 0.8
+            else:
+                score = difflib.SequenceMatcher(None, query, norm).ratio() * 0.85
+            scored.append((score, station))
+        scored.sort(key=lambda x: (-x[0], x[1].name))
+        return [(s, round(score, 3)) for score, s in scored[:limit] if score >= 0.5]
+
+    def stop_ids(self, station_id):
+        """Platform stop IDs of a station (live updates may name any of them)."""
+        cache = self.__dict__.setdefault("_stop_cache", {})
+        if station_id not in cache:
+            cache[station_id] = {r[0] for r in self.db.execute(
+                "SELECT stop_id FROM stops WHERE station_id=?", (station_id,))}
+        return cache[station_id]
+
+    def has_trip(self, trip_id):
+        return self.db.execute("SELECT 1 FROM trips WHERE trip_id=?", (trip_id,)).fetchone() \
+            is not None
+
+    # -- matching live trips whose IDs carry a different timetable version
+    TRIP_ID = re.compile(r"^(\d+)-([A-Z]+)--(\d+)-([^-]+)-(\w+)$")
+
+    @classmethod
+    def trip_key(cls, trip_id):
+        """('02','FKN','T3','4960') for '02-FKN--80-T3-4960': the ID minus its version."""
+        m = cls.TRIP_ID.match(trip_id or "")
+        return (m[1], m[2], m[4], m[5]) if m else None
+
+    def _by_key(self):
+        if getattr(self, "_key_index", None) is None:
+            index = {}
+            for (trip_id,) in self.db.execute("SELECT trip_id FROM trips"):
+                key = self.trip_key(trip_id)
+                if key:
+                    index.setdefault(key, []).append(trip_id)
+            self._key_index = index
+        return self._key_index
+
+    def scheduled_at(self, trip_id, stop_id, service_date):
+        """Timetabled departure (or arrival) of a trip at a stop or station, or None."""
+        row = self.db.execute(
+            "SELECT arr, dep FROM stop_times WHERE trip_id=? AND (stop_id=? OR station_id=?)"
+            " ORDER BY seq LIMIT 1", (trip_id, stop_id, stop_id)).fetchone()
+        if row is None:
+            return None
+        return service_day_start(service_date) + timedelta(seconds=row["dep"] if row["dep"]
+                                                           is not None else row["arr"])
+
+    def match_live_trip(self, trip_id, service_date, checks=(), tolerance=120):
+        """Find the timetable trip for a live trip ID.
+
+        Returns (timetable_trip_id, how) where how is "exact", "number" (same line,
+        pattern and train number in another timetable version, confirmed by times)
+        or (None, reason). checks is a list of (stop_id, scheduled_datetime) pairs
+        from the live feed (predicted time minus delay); every one must agree with
+        the timetable within tolerance seconds.
+        """
+        if self.has_trip(trip_id):
+            return trip_id, "exact"
+        key = self.trip_key(trip_id)
+        if key is None:
+            return None, "unrecognised id"
+        running = self.services_on(service_date)
+        candidates = [t for t in self._by_key().get(key, [])
+                      if self.db.execute("SELECT service_id FROM trips WHERE trip_id=?",
+                                         (t,)).fetchone()[0] in running]
+        if not candidates:
+            return None, "no train with that number runs that day"
+        if checks:
+            agreeing = []
+            for t in candidates:
+                ok = True
+                for stop_id, scheduled in checks:
+                    timetabled = self.scheduled_at(t, stop_id, service_date)
+                    if timetabled is None or abs((timetabled - scheduled).total_seconds()) > tolerance:
+                        ok = False
+                        break
+                if ok:
+                    agreeing.append(t)
+            candidates = agreeing
+            if not candidates:
+                return None, "times don't agree with the timetable"
+        if len(candidates) == 1:
+            return candidates[0], "number"
+        return None, "more than one possible train"
+
+    def lines_at(self, station_id):
+        return [r[0] for r in self.db.execute(
+            "SELECT DISTINCT r.line FROM stop_times st JOIN trips t USING (trip_id)"
+            " JOIN routes r USING (route_id) WHERE st.station_id=? AND r.replacement=0"
+            " ORDER BY r.line", (station_id,))]
+
+    # -- calendar
+    def services_on(self, day):
+        """Service IDs running on a date."""
+        ymd = day.strftime("%Y%m%d")
+        weekday = day.weekday()
+        running = {r["service_id"] for r in self.db.execute(
+            "SELECT service_id, days FROM services WHERE start<=? AND end>=?", (ymd, ymd))
+            if r["days"][weekday] == "1"}
+        for r in self.db.execute("SELECT service_id, kind FROM service_dates WHERE date=?",
+                                 (ymd,)):
+            if r["kind"] == 1:
+                running.add(r["service_id"])
+            elif r["kind"] == 2:
+                running.discard(r["service_id"])
+        return running
+
+    def covers(self, day):
+        ymd = day.strftime("%Y%m%d")
+        return self.meta.get("valid_from", "") <= ymd <= self.meta.get("valid_to", "")
+
+    # -- journeys
+    MIN_CHANGE = timedelta(minutes=2)
+
+    def _legs(self, origin_id, destination_id, after, window_minutes, limit,
+              include_replacement=True):
+        """Direct legs from origin to destination leaving in the window, soonest first."""
+        found = {}
+        local = after.astimezone(TZ)
+        for service_date in (local.date() - timedelta(days=1), local.date()):
+            services = self.services_on(service_date)
+            if not services:
+                continue
+            start = service_day_start(service_date)
+            lo = int((after.astimezone(timezone.utc) - start).total_seconds())
+            hi = lo + window_minutes * 60
+            if hi < 0:
+                continue
+            marks = ",".join("?" * len(services))
+            sql = (
+                "SELECT o.trip_id, o.dep, MIN(d.arr) AS arr, o.seq AS o_seq, MIN(d.seq) AS d_seq,"
+                " t.headsign, r.line, r.replacement,"
+                " s.platform, o.seq = (SELECT MIN(seq) FROM stop_times f"
+                "   WHERE f.trip_id = o.trip_id) AS first_stop,"
+                " MAX(d.seq) = (SELECT MAX(seq) FROM stop_times l"
+                "   WHERE l.trip_id = o.trip_id) AS last_stop"
+                " FROM stop_times o"
+                " JOIN stop_times d ON d.trip_id = o.trip_id AND d.seq > o.seq"
+                " JOIN trips t ON t.trip_id = o.trip_id"
+                " JOIN routes r ON r.route_id = t.route_id"
+                " LEFT JOIN stops s ON s.stop_id = o.stop_id"
+                " WHERE o.station_id = ? AND d.station_id = ? AND o.dep BETWEEN ? AND ?"
+                f" AND t.service_id IN ({marks})"  # nosec B608  # reviewed
+                + ("" if include_replacement else " AND r.replacement = 0") +
+                " GROUP BY o.trip_id, o.dep ORDER BY o.dep LIMIT ?")
+            o_name = self.station(origin_id).name if self.station(origin_id) else origin_id
+            d_name = (self.station(destination_id).name if self.station(destination_id)
+                      else destination_id)
+            for r in self.db.execute(sql, (origin_id, destination_id, max(lo, 0), hi,
+                                           *services, limit)):
+                departs = (start + timedelta(seconds=r["dep"])).astimezone(TZ)
+                arrives = (start + timedelta(seconds=r["arr"])).astimezone(TZ)
+                found[(r["trip_id"], departs)] = Leg(
+                    r["trip_id"], r["line"], r["headsign"] or "", bool(r["replacement"]),
+                    o_name, d_name, departs, arrives, r["platform"] or "", service_date,
+                    bool(r["first_stop"]), bool(r["last_stop"]), origin_id, destination_id,
+                    r["o_seq"], r["d_seq"])
+        return sorted(found.values(), key=lambda leg: (leg.departs, leg.arrives))[:limit]
+
+    def _feeders(self, destination_id):
+        """Stations from which some train reaches the destination (cached)."""
+        cache = self.__dict__.setdefault("_feeder_cache", {})
+        if destination_id not in cache:
+            cache[destination_id] = {r[0] for r in self.db.execute(
+                "SELECT DISTINCT o.station_id FROM stop_times d"
+                " JOIN stop_times o ON o.trip_id = d.trip_id AND o.seq < d.seq"
+                " WHERE d.station_id = ? AND o.station_id IS NOT NULL", (destination_id,))}
+        return cache[destination_id]
+
+    def _departures(self, origin_id, after, window_minutes, limit, include_replacement):
+        """Trips leaving the origin in the window, with the stations they call at next."""
+        out = []
+        local = after.astimezone(TZ)
+        for service_date in (local.date() - timedelta(days=1), local.date()):
+            services = self.services_on(service_date)
+            if not services:
+                continue
+            start = service_day_start(service_date)
+            lo = int((after.astimezone(timezone.utc) - start).total_seconds())
+            hi = lo + window_minutes * 60
+            if hi < 0:
+                continue
+            marks = ",".join("?" * len(services))
+            sql = ("SELECT o.trip_id, o.dep, o.seq FROM stop_times o"
+                   " JOIN trips t ON t.trip_id = o.trip_id"
+                   " JOIN routes r ON r.route_id = t.route_id"
+                   " WHERE o.station_id = ? AND o.dep BETWEEN ? AND ?"
+                   f" AND t.service_id IN ({marks})"  # nosec B608  # reviewed
+                   + ("" if include_replacement else " AND r.replacement = 0") +
+                   " ORDER BY o.dep LIMIT ?")
+            for r in self.db.execute(sql, (origin_id, max(lo, 0), hi, *services, limit)):
+                calls = [(c["station_id"], (start + timedelta(seconds=c["arr"])).astimezone(TZ))
+                         for c in self.db.execute(
+                             "SELECT station_id, arr FROM stop_times WHERE trip_id=? AND seq>?"
+                             " AND station_id IS NOT NULL ORDER BY seq", (r["trip_id"], r["seq"]))]
+                out.append(((start + timedelta(seconds=r["dep"])).astimezone(TZ), calls))
+        out.sort(key=lambda x: x[0])
+        return out[:limit]
+
+    def journeys(self, origin_id, destination_id, after, window_minutes=120, limit=5,
+                 include_replacement=True, max_changes=1):
+        """Ways to get from origin to destination leaving at or after `after` (an aware
+        datetime): direct trains, and (if max_changes >= 1) trips with one change.
+        Returns the journeys no other option beats (leaves no earlier, arrives no later,
+        no more changes), soonest departure first."""
+        if after.tzinfo is None:
+            raise ValueError("'after' must be timezone-aware")
+        if origin_id == destination_id:
+            return []
+        options = [Journey((leg,)) for leg in self._legs(
+            origin_id, destination_id, after, window_minutes, limit * 2, include_replacement)]
+        if max_changes >= 1:
+            feeders = self._feeders(destination_id)
+            for _, calls in self._departures(origin_id, after, window_minutes, limit * 3,
+                                             include_replacement):
+                best = None
+                for station_id, arrives in calls:
+                    if station_id in (origin_id, destination_id) or station_id not in feeders:
+                        continue
+                    first = self._legs(origin_id, station_id, after, window_minutes, limit * 3,
+                                       include_replacement)
+                    first = [leg for leg in first if leg.arrives == arrives]
+                    if not first:
+                        continue
+                    leg1 = first[0]
+                    # Allow no gap only when the same train carries on under a new number.
+                    seconds = self._legs(station_id, destination_id, leg1.arrives,
+                                         90, 3, include_replacement)
+                    for leg2 in seconds:
+                        if leg2.trip_id == leg1.trip_id:
+                            continue
+                        continuing = leg1.last_stop and leg2.first_stop
+                        if continuing or leg2.departs - leg1.arrives >= self.MIN_CHANGE:
+                            candidate = Journey((leg1, leg2))
+                            if best is None or candidate.arrives < best.arrives:
+                                best = candidate
+                            break
+                if best:
+                    options.append(best)
+        return self._best(options)[:limit]
+
+    @staticmethod
+    def _best(options):
+        """Drop journeys another option beats on every count."""
+        unique = {}
+        for j in options:
+            unique.setdefault(tuple((leg.trip_id, leg.departs) for leg in j.legs), j)
+        options = list(unique.values())
+        keep = []
+        for j in options:
+            beaten = any(o is not j and o.departs >= j.departs and o.arrives <= j.arrives
+                         and o.changes <= j.changes
+                         and (o.departs, -o.arrives.timestamp(), -o.changes)
+                         != (j.departs, -j.arrives.timestamp(), -j.changes)
+                         for o in options)
+            if not beaten:
+                keep.append(j)
+        return sorted(keep, key=lambda j: (j.departs, j.arrives))
+
+    def trip_stops(self, trip_id, service_date):
+        """Every call of a trip, in order, with times."""
+        start = service_day_start(service_date)
+        return [{"station": r["name"] or r["stop_name"], "station_id": r["station_id"],
+                 "platform": r["platform"], "stop_id": r["stop_id"],
+                 "arrives": (start + timedelta(seconds=r["arr"])).astimezone(TZ),
+                 "departs": (start + timedelta(seconds=r["dep"])).astimezone(TZ)}
+                for r in self.db.execute(
+                    "SELECT st.*, stn.name, s.name AS stop_name, s.platform FROM stop_times st"
+                    " LEFT JOIN stations stn ON stn.station_id = st.station_id"
+                    " LEFT JOIN stops s ON s.stop_id = st.stop_id"
+                    " WHERE st.trip_id=? ORDER BY st.seq", (trip_id,))]

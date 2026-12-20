@@ -1,0 +1,14 @@
+# Secrets: never commit
+.env
+.env.*
+!.env.example
+
+# Built and collected data
+data/
+*.db
+*.zip
+
+# Python
+.venv/
+__pycache__/
+*.pyc
