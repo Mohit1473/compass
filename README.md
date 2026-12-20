@@ -8,7 +8,8 @@ arriving on time, the reasons and the next best option.
 Every number it gives comes from data, not from the language model.
 
 **Status: in development.** Phase 1 (timetable, station search, journeys and live data)
-is done, now covering Metro and V/Line together. Phase 2 (delay history) is under way.
+is done, now covering Metro and V/Line together. Phase 2 (delay history and on-time
+odds) is built; the odds sharpen as the collector gathers more days.
 
 ## Run it
 
@@ -54,7 +55,15 @@ python -m compass.collect          # Ctrl+C to stop
 python -m compass.history          # what has been collected so far
 ```
 
-**Tests:** `python -m unittest discover -s tests` (93 tests, no network or key needed)
+**On-time odds** from that history (needs a few days of collection first):
+
+```
+python -m compass "Glenferrie" "Flinders St" --at 08:10 --by 09:00
+python -m compass.odds station "Flinders St" --line Belgrave --at 08:30
+python -m compass.odds backtest    # predict the last day from the days before
+```
+
+**Tests:** `python -m unittest discover -s tests` (112 tests, no network or key needed)
 
 ## What's built so far
 
@@ -88,6 +97,15 @@ python -m compass.history          # what has been collected so far
   can be checked against the timetable. Unlinked trains are kept but marked, and
   cancellations and skipped stops are stored as such, never as huge delays. A failing
   feed is logged and retried; collection never stops on its own.
+- **On-time odds** worked out from real outcomes only: a stop's delay counts if the
+  feed's last reading came when the train had reached it (297 of 298 on the first
+  night). The model searches from this train at this station down to the whole
+  network at that time of day, uses the first group with at least 20 trips, and
+  shrinks it toward the next broader group so a few lucky trips can't claim "never
+  late". Every answer names its group and sample size; with too little history it
+  says so. Times are grouped into five bands and weekday / Saturday / Sunday, with
+  trains before 3 am counted as the previous night's service. A backtest scores it
+  against "the timetable is always right" and the network average (Brier score).
 - **Safe key handling:** keys live only in `.env`; nothing prints, logs or echoes them,
   and error messages from the server are shown with the key blanked out.
 
@@ -96,7 +114,7 @@ python -m compass.history          # what has been collected so far
 | Phase | |
 |---|---|
 | 1 | Timetable, station search, journeys, live data ✅ |
-| 2 | Delay history and the chance of arriving on time |
+| 2 | Delay history and the chance of arriving on time ✅ (collecting data) |
 | 3 | The agent: Gemini with tools, answers grounded in data |
 | 4 | Evaluation: accuracy, hallucination and prompt-injection tests |
 | 5 | Web app, deployed live |

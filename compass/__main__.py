@@ -3,16 +3,20 @@
     python -m compass "Glenferrie" "Flinders St"
     python -m compass "Footscray" "Anzac" --at 08:30 --date 2026-12-21
     python -m compass "Glenferrie" "Flinders St" --live
+    python -m compass "Glenferrie" "Flinders St" --at 08:10 --by 09:00
 
 Uses the timetable database (python -m compass.build) and, with --live, the live feed
 (TRANSPORT_VIC_API_KEY in .env).
 """
 import argparse
 import sys
-from datetime import date, datetime, time
+from contextlib import closing
+from datetime import date, datetime, time, timedelta
 
 from .config import TZ, load_env, secret, timetable_path
+from .history import connect, history_path
 from .live import LiveError, LiveNetworks
+from .odds import Odds, train_key
 from .status import journey_status, link_live
 from .timetable import Timetable
 
@@ -35,6 +39,14 @@ def minutes_late(seconds):
     return "on time" if m == 0 else (f"{m} min late" if m > 0 else f"{-m} min early")
 
 
+def _load_odds():
+    """The on-time odds model if any history has been collected, else None."""
+    if not history_path().exists():
+        return None
+    with closing(connect()) as db:
+        return Odds(db)
+
+
 def main(argv=None):
     p = argparse.ArgumentParser(description="Plan a Victorian train trip (Metro and V/Line).")
     p.add_argument("origin")
@@ -42,10 +54,18 @@ def main(argv=None):
     p.add_argument("--at", help="leave at or after HH:MM (default: now)")
     p.add_argument("--date", help="YYYY-MM-DD (default: today)")
     p.add_argument("--live", action="store_true", help="add live delays and cancellations")
+    p.add_argument("--by", help="arrive by HH:MM: show the chance of making it, from history")
     args = p.parse_args(argv)
 
     load_env()
     tt = Timetable(timetable_path())
+    try:
+        return _plan(args, tt)
+    finally:
+        tt.db.close()
+
+
+def _plan(args, tt):
     origin, destination = pick(tt, args.origin), pick(tt, args.destination)
     now = datetime.now(TZ)
     day = date.fromisoformat(args.date) if args.date else now.date()
@@ -66,6 +86,13 @@ def main(argv=None):
                 print(f"  {network} live data unavailable ({error})")
         except LiveError as e:
             print(f"Live data unavailable ({e}); showing the timetable only.")
+
+    odds = _load_odds()
+    deadline = None
+    if args.by:
+        deadline = datetime.combine(day, time.fromisoformat(args.by), tzinfo=TZ)
+        if deadline <= when:
+            deadline += timedelta(days=1)
 
     journeys = tt.journeys(origin.station_id, destination.station_id, when)
     print(f"\n{origin.name} to {destination.name}, leaving after {when:%a %d %b %H:%M}\n")
@@ -104,6 +131,18 @@ def main(argv=None):
                 else:
                     print(f"      live: departs {minutes_late(s.departure_delay)},"
                           f" arrives {minutes_late(status['legs'][j.legs.index(end)].arrival_delay)}")
+        if odds is not None:
+            last = j.legs[-1]
+            e = odds.estimate(last.to_station_id, last.line, last.arrives,
+                              train_key(last.trip_id), last.network)
+            line = f"      history: {e.describe()}"
+            if deadline and last.arrives > deadline:
+                line += f"; timetabled to arrive after {deadline:%H:%M}"
+            elif deadline and e.enough:
+                # "By 9:00" includes arriving any time in the 9:00 minute.
+                spare = (deadline - last.arrives).total_seconds() + 59
+                line += f"; chance of arriving by {deadline:%H:%M}: {e.chance_by(spare):.0%}"
+            print(line)
         if status and not status["works"]:
             print("    ! This option no longer works with the live times.")
     return 0
