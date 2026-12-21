@@ -14,8 +14,9 @@ How a number is worked out, so it can be explained in one sentence:
        this train (same line and train number) at this station, same kind of day
        this line at this station, same time of day and kind of day
        this line anywhere, same time of day and kind of day
-       this line at any time
-       the whole network (Metro or V/Line) at this time of day
+       the whole network (Metro or V/Line), same time of day and kind of day
+   Every group is the same time of day and kind of day: a quiet Sunday night says
+   nothing about a weekday morning peak.
 3. The answer is pulled a little toward the next, broader group (shrinkage), so a
    small group can't claim "never late" from a handful of trips:
        chance = (late trips + S x broader chance) / (trips + S)
@@ -41,6 +42,15 @@ THRESHOLDS = (2, 5, 10)              # "more than N minutes late"
 MIN_SAMPLES = 20                     # trips a group needs before it is used
 SHRINK = 10                          # how strongly a group is pulled toward the broader one
 READING_GRACE = 120                  # seconds: a reading this close before arrival counts
+
+
+def pct(p):
+    """A chance for people: never 0% or 100%, which history can't show."""
+    if p < 0.01:
+        return "under 1%"
+    if p > 0.99:
+        return "over 99%"
+    return f"{p:.0%}"
 
 
 def band_of(when):
@@ -108,7 +118,7 @@ class Estimate:
     def describe(self):
         if not self.enough:
             return f"not enough history yet ({self.trips} trips so far)"
-        return (f"{self.late[5]:.0%} of trips 5+ min late, {self.late[2]:.0%} 2+ min"
+        return (f"{pct(self.late[5])} of trips 5+ min late, {pct(self.late[2])} 2+ min"
                 f" ({self.trips} trips: {self.group})")
 
 
@@ -148,8 +158,8 @@ class Odds:
              and s.day == day),
             (f"this line, {day} {band}",
              lambda s: s.line == line and s.band == band and s.day == day),
-            ("this line, any time", lambda s: s.line == line),
         ]
+        # No "any time" group: late-night trains say nothing about the morning peak.
         if network:
             groups.append((f"all {network} trains, {day} {band}",
                            lambda s: s.network == network and s.band == band and s.day == day))

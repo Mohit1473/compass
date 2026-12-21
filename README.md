@@ -63,7 +63,25 @@ python -m compass.odds station "Flinders St" --line Belgrave --at 08:30
 python -m compass.odds backtest    # predict the last day from the days before
 ```
 
-**Tests:** `python -m unittest discover -s tests` (112 tests, no network or key needed)
+**Suburbs** ("I live in Point Cook"): download every Victorian suburb once from the
+Australian Bureau of Statistics (two requests), then it works offline:
+
+```
+python -m compass.places download
+python -m compass.places "Point Cook"          # nearest stations
+```
+
+**Chat with Compass** (Phase 3): save a Gemini key from Google AI Studio with
+`python -m compass.setkey gemini`, then:
+
+```
+python -m compass.agent --check                 # tests the key, picks a model
+python -m compass.agent                         # chat; type quit to stop
+python -m compass.agent --ask "I'm at Deer Park, can I be in Richmond by 8:30?"
+python -m compass.agent --no-ai --ask "deer park to richmond by 8:30"   # no Gemini
+```
+
+**Tests:** `python -m unittest discover -s tests` (161 tests, no network or key needed)
 
 ## What's built so far
 
@@ -102,10 +120,35 @@ python -m compass.odds backtest    # predict the last day from the days before
   night). The model searches from this train at this station down to the whole
   network at that time of day, uses the first group with at least 20 trips, and
   shrinks it toward the next broader group so a few lucky trips can't claim "never
-  late". Every answer names its group and sample size; with too little history it
+  late". Every group matches the time of day and kind of day (a quiet Sunday night says
+  nothing about a weekday peak), and chances show as "under 1%" or "over 99%", never
+  0% or 100%. Every answer names its group and sample size; with too little history it
   says so. Times are grouped into five bands and weekday / Saturday / Sunday, with
   trains before 3 am counted as the previous night's service. A backtest scores it
   against "the timetable is always right" and the network average (Brier score).
+- **The agent (Gemini with tools):** Gemini reads the question and writes the reply,
+  but it can only get facts through five read-only tools: `find_station`,
+  `plan_trip` (with live delays, history odds and the chance of making a deadline),
+  `next_departures`, `nearest_stations` and `line_status`. Every number in a tool result is already
+  written out ("08:34", "12 min", "94%") so the model repeats rather than computes.
+- **Any Victorian suburb:** "I live in Point Cook" finds the nearest stations (Williams
+  Landing, Aircraft, Hoppers Crossing) from the ABS centre point of every suburb and
+  locality, with straight-line distances labelled as such. Names shared by two towns
+  (Ascot near Ballarat and near Bendigo) make Compass ask which one. The list is
+  downloaded once, so nothing users type is sent to a lookup service.
+- **A numbers guard:** before a reply is shown, every time, percentage, duration,
+  platform and count in it is checked against that turn's tool results ("8:34 am"
+  matches 08:34; "8:34 pm" doesn't). A reply that fails gets one retry with the bad
+  numbers named; if it fails again, Compass shows the tool results itself.
+- **Prompt-injection defences:** service-alert text (written by someone else) reaches
+  the model only under `untrusted_alert_text`, capped, with a rule never to follow
+  it; tools are read-only with validated, length-limited arguments; unknown tools are
+  refused; at most 4 model calls per question.
+- **Works without the AI:** if Gemini is busy, out of free quota or not set up,
+  simple questions ("X to Y at 8:10 by 9") are answered straight from the data.
+- **Privacy:** only the trip question and train data are sent to Gemini. On Google's
+  free tier, prompts may be used to improve Google's products, so don't type personal
+  details into the chat.
 - **Safe key handling:** keys live only in `.env`; nothing prints, logs or echoes them,
   and error messages from the server are shown with the key blanked out.
 
@@ -115,10 +158,14 @@ python -m compass.odds backtest    # predict the last day from the days before
 |---|---|
 | 1 | Timetable, station search, journeys, live data ✅ |
 | 2 | Delay history and the chance of arriving on time ✅ (collecting data) |
-| 3 | The agent: Gemini with tools, answers grounded in data |
+| 3 | The agent: Gemini with tools, answers grounded in data (built) |
 | 4 | Evaluation: accuracy, hallucination and prompt-injection tests |
 | 5 | Web app, deployed live |
 
 ## Data
+
+Suburb centres: Australian Bureau of Statistics, ASGS Edition 3 Suburbs and
+Localities (2021), used under CC BY 4.0.
+
 
 Timetable and live data: Transport Victoria, under Creative Commons Attribution 4.0.

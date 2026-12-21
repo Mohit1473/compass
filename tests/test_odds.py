@@ -151,6 +151,17 @@ class TestEstimate(Base):
         self.assertEqual(e.group, "this train at this station")
         self.assertEqual(e.trips, 25)
 
+    def test_late_night_history_says_nothing_about_the_morning_peak(self):
+        # Only Sunday-night trips on this line: a weekday 8 am question must not use them.
+        h = History().many(6, "23:00", [0] * 60)
+        e = Odds(h.db).estimate("vic:rail:FSS", "Belgrave", at(7, "08:10"))
+        self.assertFalse(e.enough)
+
+    def test_percentages_never_claim_certainty(self):
+        from compass.odds import pct
+        self.assertEqual((pct(0.0), pct(0.004), pct(0.5), pct(0.996), pct(1.0)),
+                         ("under 1%", "under 1%", "50%", "over 99%", "over 99%"))
+
     def test_weekend_kept_apart_from_weekdays(self):
         h = History().many(0, "08:00", [600] * 30).many(5, "08:00", [0] * 30)
         sat = Odds(h.db).estimate("vic:rail:FSS", "Belgrave", at(5, "08:10"))
@@ -206,7 +217,7 @@ class TestPlannerShowsOdds(Base):
                     mock.patch.object(cli, "load_env"), redirect_stdout(io.StringIO()) as out:
                 cli.main(["Alpha", "Central", "--at", "07:58", "--date", "2026-12-21", "--by", "08:21"])
             text = out.getvalue()
-            self.assertIn("history: 0% of trips 5+ min late, 33% 2+ min", text)
+            self.assertIn("history: under 1% of trips 5+ min late, 33% 2+ min", text)
             self.assertIn("chance of arriving by 08:21: 67%", text)
             self.assertIn("timetabled to arrive after 08:21", text)
         finally:

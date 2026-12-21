@@ -16,7 +16,7 @@ from datetime import date, datetime, time, timedelta
 from .config import TZ, load_env, secret, timetable_path
 from .history import connect, history_path
 from .live import LiveError, LiveNetworks
-from .odds import Odds, train_key
+from .odds import Odds, pct, train_key
 from .status import journey_status, link_live
 from .timetable import Timetable
 
@@ -141,7 +141,7 @@ def _plan(args, tt):
             elif deadline and e.enough:
                 # "By 9:00" includes arriving any time in the 9:00 minute.
                 spare = (deadline - last.arrives).total_seconds() + 59
-                line += f"; chance of arriving by {deadline:%H:%M}: {e.chance_by(spare):.0%}"
+                line += f"; chance of arriving by {deadline:%H:%M}: {pct(e.chance_by(spare))}"
             print(line)
         if status and not status["works"]:
             print("    ! This option no longer works with the live times.")

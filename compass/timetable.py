@@ -558,6 +558,60 @@ class Timetable:
         out.sort(key=lambda x: x[0])
         return out[:limit]
 
+    def departures(self, station_id, after, limit=8, window_minutes=120, line=None):
+        """The next trains leaving a station, soonest first, as Legs whose destination
+        is where each train ends. line: only that line (e.g. 'Belgrave')."""
+        out = []
+        local = after.astimezone(TZ)
+        for service_date in (local.date() - timedelta(days=1), local.date()):
+            services = self.services_on(service_date)
+            if not services:
+                continue
+            start = service_day_start(service_date)
+            lo = int((after.astimezone(timezone.utc) - start).total_seconds())
+            hi = lo + window_minutes * 60
+            if hi < 0:
+                continue
+            marks = ",".join("?" * len(services))
+            sql = ("SELECT o.trip_id, o.dep, o.seq, t.headsign, t.block_id, r.line,"
+                   " r.replacement, r.network, s.platform,"
+                   " (SELECT l.station_id FROM stop_times l WHERE l.trip_id = o.trip_id"
+                   "  ORDER BY l.seq DESC LIMIT 1) AS last_station,"
+                   " (SELECT l.arr FROM stop_times l WHERE l.trip_id = o.trip_id"
+                   "  ORDER BY l.seq DESC LIMIT 1) AS last_arr,"
+                   " (SELECT MAX(l.seq) FROM stop_times l WHERE l.trip_id = o.trip_id)"
+                   "  AS last_seq"
+                   " FROM stop_times o JOIN trips t ON t.trip_id = o.trip_id"
+                   " JOIN routes r ON r.route_id = t.route_id"
+                   " LEFT JOIN stops s ON s.stop_id = o.stop_id"
+                   " WHERE o.station_id = ? AND o.dep BETWEEN ? AND ?"
+                   f" AND t.service_id IN ({marks})"  # nosec B608  # reviewed
+                   + (" AND r.line = ?" if line else "") +
+                   " ORDER BY o.dep LIMIT ?")
+            params = [station_id, max(lo, 0), hi, *services] + ([line] if line else []) + [limit * 2]
+            here = self.station(station_id)
+            for r in self.db.execute(sql, params):
+                if r["seq"] == r["last_seq"]:
+                    continue                       # arrives here and ends: not a departure
+                end = self.station(r["last_station"])
+                out.append(Leg(r["trip_id"], r["line"], r["headsign"] or "", bool(r["replacement"]),
+                               here.name if here else station_id, end.name if end else "",
+                               (start + timedelta(seconds=r["dep"])).astimezone(TZ),
+                               (start + timedelta(seconds=r["last_arr"])).astimezone(TZ),
+                               r["platform"] or "", service_date, False, True, station_id,
+                               r["last_station"] or "", r["seq"], r["last_seq"], r["network"],
+                               r["block_id"]))
+        out.sort(key=lambda leg: leg.departs)
+        return out[:limit]
+
+    def lines(self):
+        """{line name: (network, [route_ids])}, ordinary trains only."""
+        out = {}
+        for r in self.db.execute("SELECT line, network, route_id FROM routes WHERE replacement = 0"
+                                 " ORDER BY line"):
+            out.setdefault(r["line"], (r["network"], []))[1].append(r["route_id"])
+        return out
+
     @property
     def hubs(self):
         """Interchange stations (served by several lines), from the build."""
