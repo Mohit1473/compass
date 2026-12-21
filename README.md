@@ -81,7 +81,7 @@ python -m compass.agent --ask "I'm at Deer Park, can I be in Richmond by 8:30?"
 python -m compass.agent --no-ai --ask "deer park to richmond by 8:30"   # no Gemini
 ```
 
-**Tests:** `python -m unittest discover -s tests` (161 tests, no network or key needed)
+**Tests:** `python -m unittest discover -s tests` (169 tests, no network or key needed)
 
 ## What's built so far
 

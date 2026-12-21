@@ -20,6 +20,8 @@ from ..status import journey_status, link_live
 
 MAX_ARG = 80                      # longest station or line name accepted from the model
 MAX_RESULTS = 5
+# With only an arrive-by time, look at trains leaving this long before the deadline.
+SEARCH_BEFORE_DEADLINE = timedelta(hours=2)
 # The live feed only covers trains running now or soon; further ahead, live status
 # would just say "no update" for every train.
 LIVE_WINDOW = timedelta(minutes=90)
@@ -79,9 +81,11 @@ class Tools:
              "name": {"type": "string", "description": "What the user called the station"}},
              "required": ["name"]}},
         {"name": "plan_trip",
-         "description": "Train options from one station to another, with platforms, changes, "
-                        "live delays and how often each option has been late. Give arrive_by "
-                        "to get the chance of arriving in time.",
+         "description": "Train options between two stations (a suburb without a station is "
+                        "planned from its nearest station), with platforms, changes, live "
+                        "delays and how often each option has been late. With arrive_by and no "
+                        "leave_after it shows the trains before the deadline and the latest "
+                        "one that makes it; it also gives the chance of arriving in time.",
          "parameters": {"type": "object", "properties": {
              "origin": {"type": "string"}, "destination": {"type": "string"},
              "leave_after": {"type": "string", "description": "HH:MM, 24-hour; default now"},
@@ -130,14 +134,25 @@ class Tools:
             return {"error": "missing or unexpected arguments"}
 
     # -- helpers
-    def _station(self, text):
+    def _station(self, text, notes=None):
+        """The station the user means. A suburb without a station resolves to its
+        nearest station, with a note added to `notes` saying so."""
         text = _text_arg(text, "station")
         matches = self.tt.find_station(text)
         if not matches:
-            near = self._near_text(text)
+            near = self._near(text)
+            if len(near) == 1 and notes is not None:
+                first, *others = near[0]["nearest_stations"]
+                station = self.tt.find_station(first["station"])[0][0]
+                notes.append(
+                    f"{near[0]['place']} has no train station, so this uses the nearest, "
+                    f"{first['station']} ({first['distance']})"
+                    + (". Other nearby stations: " + "; ".join(
+                        f"{o['station']} ({o['distance']})" for o in others) if others else ""))
+                return station
             if near:
-                raise ToolError(f"'{text}' has no train station. {near} Ask the user which "
-                                "station to use, or plan from the nearest.")
+                raise ToolError(f"'{text}' has no train station. {self._near_text(text)} Ask "
+                                "the user which place or station they mean.")
             raise ToolError(f"'{text}' isn't a Metro or V/Line train station. Compass covers "
                             "trains only (no trams or buses); try the nearest train station.")
         best, score = matches[0]
@@ -264,14 +279,28 @@ class Tools:
             for s, score in matches[:3]]}
 
     def plan_trip(self, origin, destination, leave_after=None, date=None, arrive_by=None):
-        o, d = self._station(origin), self._station(destination)
+        notes = []
+        o, d = self._station(origin, notes), self._station(destination, notes)
         if o.station_id == d.station_id:
             raise ToolError("origin and destination are the same station")
-        when = self._when(leave_after, date)
         deadline = self._when(arrive_by, date) if arrive_by else None
+        if leave_after or deadline is None:
+            when = self._when(leave_after, date)
+            if not leave_after and date and when.date() != self.now().date():
+                when = when.replace(hour=6)       # another day, no time given: from 6 am
+        else:
+            # Only a deadline: look at the trains in the two hours before it, so the
+            # answer includes the latest one that still makes it.
+            when = max(deadline - SEARCH_BEFORE_DEADLINE, self.now()) \
+                if deadline.date() == self.now().date() else deadline - SEARCH_BEFORE_DEADLINE
         if deadline is not None and deadline <= when:
             deadline += timedelta(days=1)
-        journeys = self.tt.journeys(o.station_id, d.station_id, when, limit=MAX_RESULTS)
+        journeys = self.tt.journeys(o.station_id, d.station_id, when,
+                                    limit=MAX_RESULTS if deadline is None else 12)
+        if deadline is not None and not leave_after:
+            making_it = [j for j in journeys if j.arrives <= deadline]
+            missing = [j for j in journeys if j.arrives > deadline][:1]
+            journeys = making_it[-(MAX_RESULTS - len(missing)):] + missing
         soon = self.now() + LIVE_WINDOW
         if any(j.departs <= soon for j in journeys):
             trips, live_note = self._live_trips(when.date())
@@ -315,6 +344,13 @@ class Tools:
                   "date": when.strftime("%A %d %B %Y"), "options": options}
         if deadline is not None:
             result["arrive_by"] = hhmm(deadline)
+            in_time = [o for o in options if "meets_deadline" not in o]
+            if in_time:
+                result["latest_train_that_makes_it"] = in_time[-1]["departs"]
+            else:
+                result["note_deadline"] = "no train found that arrives in time"
+        if notes:
+            result["station_notes"] = notes
         if not options:
             result["note"] = "no trains found in the next two hours"
         if live_note:
@@ -324,7 +360,8 @@ class Tools:
         return result
 
     def next_departures(self, station, line=None, after=None):
-        s = self._station(station)
+        notes = []
+        s = self._station(station, notes)
         if line is not None:
             line = self._line(line)
         when = self._when(after)
@@ -350,6 +387,8 @@ class Tools:
                     item["live"] = f"departs {late_words(delay)}"
             items.append(item)
         result = {"station": s.name, "after": hhmm(when), "departures": items}
+        if notes:
+            result["station_notes"] = notes
         if line:
             result["line"] = line
         if not items:

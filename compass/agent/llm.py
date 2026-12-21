@@ -27,26 +27,42 @@ class LLMError(Exception):
         self.busy = busy
 
 
-def pick_model(names):
-    """The newest plain 'gemini-X.Y-flash' style model in a list, preferring stable
-    over preview. None if there is no Flash model."""
+def rank_models(names):
+    """General-purpose Flash models, best first: newest version, stable before preview."""
     def version(name):
         m = re.search(r"gemini-(\d+(?:\.\d+)?)", name)
         return float(m[1]) if m else 0.0
 
     flash = [n.removeprefix("models/") for n in names if "flash" in n
-             and not any(w in n for w in SKIP_WORDS)]
-    if not flash:
-        return None
-    return max(flash, key=lambda n: (version(n), "preview" not in n, -len(n)))
+             and re.search(r"gemini-\d", n) and not any(w in n for w in SKIP_WORDS)]
+    return sorted(set(flash), key=lambda n: (version(n), "preview" not in n, -len(n)),
+                  reverse=True)
+
+
+def pick_model(names):
+    """The best Flash model in a list, or None."""
+    ranked = rank_models(names)
+    return ranked[0] if ranked else None
 
 
 class Gemini:
-    def __init__(self, api_key, model=None, fetch=None, timeout=30):
+    # Compass's tools do the hard work, so the model needs little reasoning: "low" keeps
+    # answers quick and uses less of the free quota. Gemini 3.8 Flash supports low,
+    # medium and high (default medium). Set GEMINI_THINKING to change it, or "" to send
+    # no setting (for models that don't take one).
+    DEFAULT_THINKING = "low"
+
+    # When a model is overloaded or out of free quota, try up to this many others.
+    MAX_SWITCHES = 2
+
+    def __init__(self, api_key, model=None, fetch=None, timeout=60, thinking=DEFAULT_THINKING):
         if not api_key:
             raise LLMError("No GEMINI_API_KEY. Save one with: python -m compass.setkey gemini")
         self._key = api_key
         self.model = model or None
+        self.thinking = thinking or None
+        self._backups = None          # other Flash models, best first, filled when needed
+        self.switched = []            # models given up on (busy), for the record
         self._fetch = fetch or self._http
         self._timeout = timeout
 
@@ -72,8 +88,8 @@ class Gemini:
             if e.code in (401, 403):
                 raise LLMError("Gemini refused the key (check GEMINI_API_KEY)")
             if e.code == 404:
-                raise LLMError(f"Gemini model not found ({self.model}); run "
-                               "python -m compass.agent --check")
+                raise LLMError(f"Gemini model {self.model} isn't available to this key"
+                               + (f" ({detail})" if detail else ""), busy=True)
             raise LLMError(f"Gemini returned HTTP {e.code}" + (f": {detail}" if detail else ""))
         except (urllib.error.URLError, TimeoutError) as e:
             raise LLMError(f"couldn't reach Gemini ({type(e).__name__})", busy=True)
@@ -88,20 +104,67 @@ class Gemini:
 
     def resolve_model(self):
         if not self.model:
-            chosen = pick_model(self.models())
-            if not chosen:
+            ranked = rank_models(self.models())
+            if not ranked:
                 raise LLMError("no Gemini Flash model is available to this key")
-            self.model = chosen
+            self.model, self._backups = ranked[0], ranked[1:]
         return self.model
 
+    def _next_model(self):
+        """Move to the next-best Flash model. False if there is none left."""
+        if self._backups is None:
+            self._backups = [m for m in rank_models(self.models()) if m != self.model]
+        self._backups = [m for m in self._backups if m != self.model and m not in self.switched]
+        if not self._backups:
+            return False
+        self.switched.append(self.model)
+        self.model = self._backups.pop(0)
+        return True
+
     def generate(self, system, contents, declarations, temperature=0.2):
+        """One answer from the model, switching to the next-best Flash model (up to
+        MAX_SWITCHES times) when one is overloaded or out of free quota."""
+        for attempt in range(self.MAX_SWITCHES + 1):
+            try:
+                return self._generate(system, contents, declarations, temperature)
+            except LLMError as e:
+                if not e.busy or attempt == self.MAX_SWITCHES or not self._next_model():
+                    raise
+
+    def plain(self, contents):
+        """The simplest possible request (no tools, no settings), for diagnosing."""
+        model = self.resolve_model()
+        body = {"contents": contents}
+        if self.thinking:
+            body["generationConfig"] = {"thinkingConfig": {"thinkingLevel": self.thinking}}
+        out = self._fetch("POST", f"{API}/models/{model}:generateContent", body)
+        candidates = out.get("candidates") or []
+        if not candidates:
+            raise LLMError("Gemini gave no answer")
+        return (candidates[0].get("content") or {}).get("parts") or []
+
+    def _generate(self, system, contents, declarations, temperature=0.2):
         """One generateContent call. Returns the model's list of parts."""
         model = self.resolve_model()
+        config = {"temperature": temperature, "maxOutputTokens": 2048}
+        if self.thinking:
+            config["thinkingConfig"] = {"thinkingLevel": self.thinking}
         body = {"systemInstruction": {"parts": [{"text": system}]},
                 "contents": contents,
-                "tools": [{"functionDeclarations": declarations}],
-                "generationConfig": {"temperature": temperature, "maxOutputTokens": 1024}}
-        out = self._fetch("POST", f"{API}/models/{model}:generateContent", body)
+                "generationConfig": config}
+        if declarations:
+            body["tools"] = [{"functionDeclarations": declarations}]
+        try:
+            out = self._fetch("POST", f"{API}/models/{model}:generateContent", body)
+        except LLMError as e:
+            # A model that doesn't take this thinking setting says so with a 400: retry
+            # once without it, and stop sending it.
+            if self.thinking and "HTTP 400" in str(e) and "thinking" in str(e).lower():
+                self.thinking = None
+                del config["thinkingConfig"]
+                out = self._fetch("POST", f"{API}/models/{model}:generateContent", body)
+            else:
+                raise
         candidates = out.get("candidates") or []
         if not candidates:
             reason = (out.get("promptFeedback") or {}).get("blockReason")

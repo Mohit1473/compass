@@ -79,6 +79,23 @@ class TestTools(unittest.TestCase):
         later = [o for o in r["options"] if o["arrives"] > "08:21"]
         self.assertTrue(all("meets_deadline" in o for o in later))
 
+    def test_deadline_only_finds_the_latest_train_that_makes_it(self):
+        # Red trains leave Alpha 07:30, 08:00, 08:30, 09:00 and take 20 min.
+        r = tools().call("plan_trip", {"origin": "Alpha", "destination": "Central",
+                                       "date": "2026-12-22", "arrive_by": "08:55"})
+        self.assertEqual(r["latest_train_that_makes_it"], "08:30")
+        departs = [o["departs"] for o in r["options"]]
+        self.assertIn("08:30", departs)
+        self.assertLessEqual(r["leaving_after"], "07:00")
+        late = [o for o in r["options"] if "meets_deadline" in o]
+        self.assertLessEqual(len(late), 1)            # at most one "too late" option shown
+
+    def test_other_day_without_times_starts_at_six(self):
+        r = tools().call("plan_trip", {"origin": "Alpha", "destination": "Central",
+                                       "date": "2026-12-22"})
+        self.assertEqual(r["leaving_after"], "06:00")
+        self.assertEqual(r["options"][0]["departs"], "07:30")
+
     def test_plan_trip_with_live_data(self):
         r = tools(FakeLive()).call("plan_trip", {"origin": "Alpha", "destination": "Central",
                                                  "leave_after": "07:58"})
@@ -188,6 +205,27 @@ class TestGeminiClient(unittest.TestCase):
         self.assertNotIn("KEY123", url)
         self.assertEqual(body["tools"][0]["functionDeclarations"], [{"name": "x"}])
 
+    def test_thinking_level_sent_and_dropped_if_refused(self):
+        fetch = FakeFetch({"candidates": [{"content": {"parts": [{"text": "hi"}]}}]})
+        Gemini("K", "m", fetch).generate("s", [], [])
+        self.assertEqual(fetch.requests[0][2]["generationConfig"]["thinkingConfig"],
+                         {"thinkingLevel": "low"})
+        calls = []
+        def picky(method, url, body=None):
+            calls.append(json.loads(json.dumps(body)))
+            if "thinkingConfig" in body["generationConfig"]:
+                raise LLMError("Gemini returned HTTP 400: thinking level not supported")
+            return {"candidates": [{"content": {"parts": [{"text": "ok"}]}}]}
+        client = Gemini("K", "m", picky)
+        self.assertEqual(client.generate("s", [], []), [{"text": "ok"}])
+        self.assertIsNone(client.thinking)
+        self.assertEqual(len(calls), 2)
+
+    def test_no_thinking_setting(self):
+        fetch = FakeFetch({"candidates": [{"content": {"parts": [{"text": "hi"}]}}]})
+        Gemini("K", "m", fetch, thinking="").generate("s", [], [])
+        self.assertNotIn("thinkingConfig", fetch.requests[0][2]["generationConfig"])
+
     def test_model_picked_from_the_list(self):
         fetch = FakeFetch({"models": [
             {"name": "models/gemini-3.1-flash", "supportedGenerationMethods": ["generateContent"]},
@@ -195,6 +233,46 @@ class TestGeminiClient(unittest.TestCase):
             {"name": "models/gemini-3.7-flash-lite", "supportedGenerationMethods": ["generateContent"]},
             {"name": "models/gemini-9-embedding", "supportedGenerationMethods": ["embedContent"]}]})
         self.assertEqual(Gemini("K", None, fetch).resolve_model(), "gemini-3.7-flash")
+
+    def test_busy_model_switches_to_the_next_best(self):
+        listing = {"models": [{"name": f"models/{n}", "supportedGenerationMethods": ["generateContent"]}
+                              for n in ("gemini-3.8-flash", "gemini-3.6-flash", "gemini-3.5-flash",
+                                        "gemini-3.8-flash-tts", "gemini-flash-latest")]}
+        tried = []
+        def fetch(method, url, body=None):
+            if method == "GET":
+                return listing
+            model = url.split("/models/")[1].split(":")[0]
+            tried.append(model)
+            if model == "gemini-3.8-flash":
+                raise LLMError("Gemini is overloaded right now", busy=True)
+            return {"candidates": [{"content": {"parts": [{"text": "ready"}]}}]}
+        client = Gemini("K", None, fetch)
+        self.assertEqual(client.generate("s", [], []), [{"text": "ready"}])
+        self.assertEqual(tried, ["gemini-3.8-flash", "gemini-3.6-flash"])
+        self.assertEqual((client.model, client.switched), ("gemini-3.6-flash", ["gemini-3.8-flash"]))
+        client.generate("s", [], [])                     # stays on the working model
+        self.assertEqual(tried[-1], "gemini-3.6-flash")
+
+    def test_gives_up_after_the_switch_limit(self):
+        listing = {"models": [{"name": f"models/gemini-3.{i}-flash",
+                               "supportedGenerationMethods": ["generateContent"]} for i in range(9)]}
+        def fetch(method, url, body=None):
+            if method == "GET":
+                return listing
+            raise LLMError("busy", busy=True)
+        client = Gemini("K", None, fetch)
+        with self.assertRaises(LLMError):
+            client.generate("s", [], [])
+        self.assertEqual(len(client.switched), Gemini.MAX_SWITCHES)
+
+    def test_non_busy_errors_do_not_switch(self):
+        def fetch(method, url, body=None):
+            raise LLMError("Gemini refused the key")
+        client = Gemini("K", "gemini-3.8-flash", fetch)
+        with self.assertRaises(LLMError):
+            client.generate("s", [], [])
+        self.assertEqual(client.switched, [])
 
     def test_pick_prefers_stable_over_preview(self):
         self.assertEqual(pick_model(["gemini-4-flash-preview", "gemini-4-flash"]), "gemini-4-flash")

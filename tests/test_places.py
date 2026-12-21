@@ -116,10 +116,15 @@ class TestTool(unittest.TestCase):
         self.assertEqual(len(r["places"]), 2)
         self.assertIn("ask which", r["note_two_places"])
 
-    def test_trip_from_a_suburb_without_a_station_points_to_the_nearest(self):
+    def test_trip_from_a_suburb_without_a_station_uses_the_nearest(self):
         r = self.tools().call("plan_trip", {"origin": "Kilo", "destination": "Alpha"})
-        self.assertIn("has no train station", r["error"])
-        self.assertIn("Nearest stations to Kilo", r["error"])
+        self.assertIn(r["from"], ("Echo", "Foxtrot"))
+        self.assertIn("Kilo has no train station, so this uses the nearest", r["station_notes"][0])
+        self.assertIn("Other nearby stations", r["station_notes"][0])
+
+    def test_two_towns_same_name_in_a_trip_asks_which(self):
+        r = self.tools().call("plan_trip", {"origin": "Ascot", "destination": "Alpha"})
+        self.assertIn("Ask the user which place", r["error"])
 
     def test_unknown_place(self):
         self.assertIn("isn't a Victorian suburb",
