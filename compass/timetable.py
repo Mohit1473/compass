@@ -49,6 +49,7 @@ INDEXES = """
 CREATE INDEX st_station_dep ON stop_times (station_id, dep);
 CREATE INDEX st_trip_seq ON stop_times (trip_id, seq);
 CREATE INDEX sd_date ON service_dates (date);
+CREATE INDEX trips_block ON trips (block_id);
 """
 # A station served by at least this many lines counts as an interchange.
 HUB_MIN_LINES = 4
@@ -249,7 +250,8 @@ class Journey:
 
     @property
     def changes(self):
-        return len(self.legs) - 1
+        """Real changes: staying on a train that carries on under a new number isn't one."""
+        return sum(1 for same in self.stays_on if not same)
 
     @property
     def stays_on(self):
@@ -528,6 +530,99 @@ class Timetable:
                 " WHERE d.station_id = ? AND o.station_id IS NOT NULL", (destination_id,))}
         return cache[destination_id]
 
+    # A train carrying on under a new number leaves within this many seconds of arriving
+    # (the same limit Journey.stays_on uses).
+    STAY_ON_SECONDS = 180
+
+    def _through(self, origin_id, destination_id, after, window_minutes, limit,
+                 include_replacement=True):
+        """Rides on one physical train that changes trip number on the way: the trip from
+        the origin ends at a station and the same train (same block) carries on from there
+        to the destination. In Metro's timetable, trains from Southern Cross end at Flinders
+        Street and continue to Richmond this way. Returns (leg, leg) pairs, soonest first."""
+        pairs = []
+        local = after.astimezone(TZ)
+        for service_date in (local.date() - timedelta(days=1), local.date()):
+            services = self.services_on(service_date)
+            if not services:
+                continue
+            start = service_day_start(service_date)
+            lo = int((after.astimezone(timezone.utc) - start).total_seconds())
+            hi = lo + window_minutes * 60
+            if hi < 0:
+                continue
+            marks = ",".join("?" * len(services))
+            self._continuations()
+            sql = ("SELECT o.trip_id AS t1, o.dep AS dep1, c.via, c.t2, c.dep2"
+                   " FROM stop_times o JOIN temp.continues c ON c.t1 = o.trip_id"
+                   " JOIN trips a ON a.trip_id = o.trip_id"
+                   " JOIN routes r ON r.route_id = a.route_id"
+                   " JOIN trips b ON b.trip_id = c.t2"
+                   " JOIN stop_times d ON d.trip_id = c.t2 AND d.station_id = ?"
+                   " WHERE o.station_id = ? AND o.dep BETWEEN ? AND ? AND o.seq < c.last_seq"
+                   " AND c.via <> ?"
+                   f" AND a.service_id IN ({marks}) AND b.service_id IN ({marks})"  # nosec B608  # reviewed
+                   + ("" if include_replacement else " AND r.replacement = 0") +
+                   " GROUP BY o.trip_id ORDER BY o.dep LIMIT ?")
+            rows = self.db.execute(sql, (destination_id, origin_id, max(lo, 0), hi,
+                                         destination_id, *services, *services,
+                                         limit)).fetchall()
+            for r in rows:
+                leg1 = self._trip_leg(r["t1"], origin_id, r["via"], start, r["dep1"],
+                                      include_replacement)
+                leg2 = self._trip_leg(r["t2"], r["via"], destination_id, start, r["dep2"],
+                                      include_replacement)
+                if leg1 and leg2 and Journey((leg1, leg2)).stays_on[0]:
+                    pairs.append((leg1, leg2))
+        pairs.sort(key=lambda p: (p[0].departs, p[1].arrives))
+        return pairs[:limit]
+
+    def _continuations(self):
+        """Which trip the same train (block) carries on as, where one ends and the next
+        starts at the same station within STAY_ON_SECONDS. Worked out once, into a
+        temporary table (the timetable file itself is read-only)."""
+        if getattr(self, "_have_continuations", False):
+            return
+        ends = {}
+        for r in self.db.execute(
+                "SELECT t.trip_id, t.block_id, t.service_id,"
+                " MIN(st.seq) AS first_seq, MAX(st.seq) AS last_seq"
+                " FROM trips t JOIN stop_times st ON st.trip_id = t.trip_id"
+                " WHERE t.block_id IS NOT NULL GROUP BY t.trip_id"):
+            ends[r["trip_id"]] = r
+        stops = {}
+        for r in self.db.execute(
+                "SELECT st.trip_id, st.seq, st.station_id, st.arr, st.dep FROM stop_times st"
+                " JOIN trips t ON t.trip_id = st.trip_id WHERE t.block_id IS NOT NULL"):
+            e = ends.get(r["trip_id"])
+            if e is not None and r["seq"] in (e["first_seq"], e["last_seq"]):
+                stops[(r["trip_id"], r["seq"])] = r
+        by_block = {}
+        for e in ends.values():
+            first = stops.get((e["trip_id"], e["first_seq"]))
+            last = stops.get((e["trip_id"], e["last_seq"]))
+            if first and last:
+                by_block.setdefault((e["block_id"], e["service_id"]), []).append(
+                    (first["dep"], e["trip_id"], first["station_id"], last["station_id"],
+                     last["arr"], e["last_seq"]))
+        rows = []
+        for trips in by_block.values():
+            trips.sort()
+            for this, after in zip(trips, trips[1:]):
+                if this[3] == after[2] and 0 <= after[0] - this[4] <= self.STAY_ON_SECONDS:
+                    rows.append((this[1], after[1], this[3], after[0], this[5]))
+        self.db.execute("CREATE TEMP TABLE IF NOT EXISTS continues (t1 TEXT PRIMARY KEY,"
+                        " t2 TEXT, via TEXT, dep2 INTEGER, last_seq INTEGER)")
+        self.db.executemany("INSERT OR REPLACE INTO temp.continues VALUES (?,?,?,?,?)", rows)
+        self._have_continuations = True
+
+    def _trip_leg(self, trip_id, origin_id, destination_id, start, dep, include_replacement):
+        """The leg of one trip between two stations, leaving at `dep` seconds."""
+        when = start + timedelta(seconds=dep)
+        return next((leg for leg in self._legs(origin_id, destination_id, when, 0, 50,
+                                               include_replacement)
+                     if leg.trip_id == trip_id), None)
+
     def _departures(self, origin_id, after, window_minutes, limit, include_replacement):
         """Trips leaving the origin in the window, with the stations they call at next."""
         out = []
@@ -669,33 +764,70 @@ class Timetable:
             raise ValueError("'after' must be timezone-aware")
         if origin_id == destination_id:
             return []
-        options = [Journey((leg,)) for leg in self._legs(
-            origin_id, destination_id, after, window_minutes, limit * 2, include_replacement)]
+        # Each search below stops at its own limit. A later train found by one (a rare
+        # V/Line) mustn't be listed past the point where another (frequent Metro trains)
+        # stopped looking, or the list would skip trains: keep only options up to the
+        # earliest such cut-off.
+        horizon = None
+
+        def covered(found, wanted, departs):
+            nonlocal horizon
+            if found and len(found) >= wanted:
+                last = departs(found[-1])
+                horizon = last if horizon is None else min(horizon, last)
+            return found
+
+        direct = covered(self._legs(origin_id, destination_id, after, window_minutes,
+                                    limit * 2, include_replacement), limit * 2,
+                         lambda leg: leg.departs)
+        through = covered(self._through(origin_id, destination_id, after, window_minutes,
+                                        limit, include_replacement), limit,
+                          lambda pair: pair[0].departs)
+        options = [Journey((leg,)) for leg in direct] + [Journey(pair) for pair in through]
         if max_changes >= 1:
             feeders = self._feeders(destination_id)
-            for _, calls in self._departures(origin_id, after, window_minutes, limit * 3,
-                                             include_replacement):
-                best = None
+            leaving = covered(self._departures(origin_id, after, window_minutes, limit * 3,
+                                               include_replacement), limit * 3,
+                              lambda d: d[0])
+            # Latest departures first: a later train that gets there sooner (with at
+            # most one change) beats an earlier one, so each search can stop sooner.
+            for leaves, calls in sorted(leaving, key=lambda d: d[0], reverse=True):
+                beat = min((j.arrives for j in options
+                            if j.departs >= leaves and j.changes <= 1), default=None)
+                best, leg1 = None, None
                 for station_id, arrives in calls:
-                    if station_id in (origin_id, destination_id) or station_id not in feeders:
+                    if beat is not None and arrives >= beat:
+                        break                     # can't beat a train already found
+                    if station_id in (origin_id, destination_id) or (
+                            station_id not in feeders and station_id not in self.hubs):
                         continue
-                    first = self._legs(origin_id, station_id, after, window_minutes, limit * 3,
-                                       include_replacement)
-                    first = [leg for leg in first if leg.arrives == arrives]
-                    if not first:
+                    # The onward ride: one train, or (at a hub, where city trains do
+                    # this) one train that changes number on the way.
+                    onward = [(leg,) for leg in self._legs(station_id, destination_id,
+                                                           arrives, 90, 8,
+                                                           include_replacement)]
+                    if station_id in self.hubs:
+                        onward += self._through(station_id, destination_id, arrives,
+                                                90, 4, include_replacement)
+                    if not onward:
                         continue
-                    leg1 = first[0]
-                    # Allow no gap only when the same train carries on under a new number.
-                    seconds = self._legs(station_id, destination_id, leg1.arrives,
-                                         90, 8, include_replacement)
-                    for leg2 in seconds:
-                        if leg2.trip_id == leg1.trip_id:
+                    leg1 = next((leg for leg in self._legs(origin_id, station_id, leaves, 0,
+                                                           50, include_replacement)
+                                 if leg.arrives == arrives), None)
+                    if leg1 is None:
+                        continue
+                    for rest in onward:
+                        # No gap is needed only when it is the same train carrying on.
+                        if rest[0].trip_id == leg1.trip_id or not self._gap_ok(leg1, rest[0]):
                             continue
-                        if self._gap_ok(leg1, leg2):
-                            candidate = Journey((leg1, leg2))
-                            if best is None or candidate.arrives < best.arrives:
-                                best = candidate
-                            break
+                        candidate = Journey((leg1,) + tuple(rest))
+                        if candidate.changes > 1:
+                            continue
+                        if best is None or (candidate.arrives, len(candidate.legs)) < \
+                                (best.arrives, len(best.legs)):
+                            best = candidate
+                    if best is not None:
+                        beat = best.arrives if beat is None else min(beat, best.arrives)
                 if best:
                     options.append(best)
         # Two changes only when nothing simpler leaves soon (typical of V/Line towns
@@ -704,6 +836,8 @@ class Timetable:
         if max_changes >= 2 and not any(j.departs <= soon for j in self._best(options)):
             options += self._two_change(origin_id, destination_id, after, window_minutes,
                                         include_replacement)
+        if horizon is not None:
+            options = [j for j in options if j.departs <= horizon]
         return self._best(options)[:limit]
 
     @staticmethod

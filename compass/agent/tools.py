@@ -21,9 +21,13 @@ from ..status import journey_status, link_live
 MAX_ARG = 80                      # longest station or line name accepted from the model
 MAX_RESULTS = 5
 # With only an arrive-by time, look at trains leaving this long before the deadline.
-SEARCH_BEFORE_DEADLINE = timedelta(hours=2)
+# With only a deadline, search from this long before it, stepping further back only
+# when no train found makes it (short city trips need minutes, V/Line towns hours).
+DEADLINE_STEPS = (timedelta(minutes=30), timedelta(minutes=75), timedelta(hours=2),
+                  timedelta(hours=4))
 # The live feed only covers trains running now or soon; further ahead, live status
 # would just say "no update" for every train.
+DEADLINE_PAGES = 6        # extra searches to reach a deadline on busy lines
 LIVE_WINDOW = timedelta(minutes=90)
 
 
@@ -134,6 +138,41 @@ class Tools:
             return {"error": "missing or unexpected arguments"}
 
     # -- helpers
+    def _before_deadline(self, origin_id, destination_id, deadline):
+        """The trains around a deadline: the last few that make it and the first that
+        doesn't. Returns (journeys, the time the search started from)."""
+        now = self.now()
+        journeys, when, quickest = [], deadline, None
+        for back in DEADLINE_STEPS:
+            if quickest is not None:
+                # Nothing made it: go back by the quickest trip found, plus a margin.
+                back = max(back, quickest + timedelta(minutes=20))
+            if when <= deadline - back:
+                continue                          # already searched from this far back
+            when = max(deadline - back, now)
+            if when >= deadline:
+                break
+            journeys = self.tt.journeys(origin_id, destination_id, when, limit=12)
+            # Busy lines: a dozen options can all leave well before the deadline, so
+            # keep searching from the last one until a train arrives too late.
+            for _ in range(DEADLINE_PAGES):
+                if not journeys or journeys[-1].arrives > deadline:
+                    break
+                more = self.tt.journeys(origin_id, destination_id,
+                                        journeys[-1].departs + timedelta(minutes=1), limit=12)
+                if not more:
+                    break
+                journeys = sorted({(j.departs, j.arrives, j.changes): j
+                                   for j in journeys + more}.values(),
+                                  key=lambda j: (j.departs, j.arrives))
+            if when == now or any(j.arrives <= deadline for j in journeys):
+                break
+            if journeys:
+                quickest = min(j.arrives - j.departs for j in journeys)
+        making_it = [j for j in journeys if j.arrives <= deadline]
+        missing = [j for j in journeys if j.arrives > deadline][:1]
+        return making_it[-(MAX_RESULTS - len(missing)):] + missing, when
+
     def _station(self, text, notes=None):
         """The station the user means. A suburb without a station resolves to its
         nearest station, with a note added to `notes` saying so."""
@@ -284,23 +323,22 @@ class Tools:
         if o.station_id == d.station_id:
             raise ToolError("origin and destination are the same station")
         deadline = self._when(arrive_by, date) if arrive_by else None
+        if deadline is not None and not date and deadline <= self.now():
+            deadline += timedelta(days=1)          # "by 9" asked after 9: tomorrow
         if leave_after or deadline is None:
             when = self._when(leave_after, date)
             if not leave_after and date and when.date() != self.now().date():
                 when = when.replace(hour=6)       # another day, no time given: from 6 am
+            if deadline is not None and deadline <= when:
+                deadline += timedelta(days=1)
+            journeys = self.tt.journeys(o.station_id, d.station_id, when,
+                                        limit=MAX_RESULTS if deadline is None else 12)
+            if deadline is not None:
+                making_it = [j for j in journeys if j.arrives <= deadline]
+                late = [j for j in journeys if j.arrives > deadline]
+                journeys = (making_it + late)[:MAX_RESULTS]    # late ones are labelled
         else:
-            # Only a deadline: look at the trains in the two hours before it, so the
-            # answer includes the latest one that still makes it.
-            when = max(deadline - SEARCH_BEFORE_DEADLINE, self.now()) \
-                if deadline.date() == self.now().date() else deadline - SEARCH_BEFORE_DEADLINE
-        if deadline is not None and deadline <= when:
-            deadline += timedelta(days=1)
-        journeys = self.tt.journeys(o.station_id, d.station_id, when,
-                                    limit=MAX_RESULTS if deadline is None else 12)
-        if deadline is not None and not leave_after:
-            making_it = [j for j in journeys if j.arrives <= deadline]
-            missing = [j for j in journeys if j.arrives > deadline][:1]
-            journeys = making_it[-(MAX_RESULTS - len(missing)):] + missing
+            journeys, when = self._before_deadline(o.station_id, d.station_id, deadline)
         soon = self.now() + LIVE_WINDOW
         if any(j.departs <= soon for j in journeys):
             trips, live_note = self._live_trips(when.date())
@@ -322,8 +360,16 @@ class Tools:
                     last = j.legs[end]
                     item.update(to=last.to_station, arrives=hhmm(last.arrives),
                                 towards=last.headsign or last.to_station,
-                                stay_on=f"the train continues as a {last.line} line service "
-                                        f"at {leg.to_station}; stay on")
+                                stay_on=f"the train continues as "
+                                        f"{'an' if last.line[:1] in 'AEIOU' else 'a'} "
+                                        f"{last.line} line service at {leg.to_station}; "
+                                        "stay on")
+                if legs:
+                    # A real change: say so plainly, so it can't be told as "stay on".
+                    item["change_here"] = (
+                        f"get off and change trains at {leg.from_station}, "
+                        f"{minutes((leg.departs - j.legs[i - 1].arrives).total_seconds())} "
+                        "to change")
                 legs.append(item)
                 i = end + 1
             option = {"departs": hhmm(j.departs), "arrives": hhmm(j.arrives),

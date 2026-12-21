@@ -2,6 +2,8 @@
 
     python -m compass.setkey            # Transport Victoria key
     python -m compass.setkey gemini     # Gemini key
+    python -m compass.setkey groq       # Groq key (the free backup AI)
+    python -m compass.setkey mistral    # Mistral key (needs pay-as-you-go billing)
     python -m compass.setkey --type     # paste at a hidden prompt instead
 
 By default the key is read straight from the clipboard (copy it first), so
@@ -18,6 +20,8 @@ from compass.config import ROOT
 NAMES = {
     "transport": "TRANSPORT_VIC_API_KEY",
     "gemini": "GEMINI_API_KEY",
+    "groq": "GROQ_API_KEY",
+    "mistral": "MISTRAL_API_KEY",
 }
 
 

@@ -1,4 +1,4 @@
-"""The numbers check: every time, percentage, duration, platform and count in the
+"""The numbers check (and a claims check): every time, percentage, duration, platform and count in the
 model's reply must appear in this turn's tool results (or the user's own message).
 
 Times are compared as minutes after midnight, so "08:34", "8:34" and "8:34 am" are
@@ -104,3 +104,21 @@ def unsupported(reply, tool_results, user_text=""):
         if b not in out:
             out.append(b)
     return out
+
+
+STAY_ON = re.compile(r"\bstay(?:ing)? on\b|\bsame train\b|\bcontinues as\b", re.I)
+PLATFORM_PLACEHOLDER = re.compile(r"\bplatform\s*(?:\?|tbc\b|tba\b|unknown\b|n/a\b|x\b)",
+                                  re.I)
+
+
+def claims(reply, tool_results):
+    """Statements in the reply that the tool results don't back, beyond numbers:
+    "stay on the same train" where no train continues, and platform placeholders."""
+    blob = json.dumps(tool_results, ensure_ascii=False)
+    bad = []
+    if STAY_ON.search(reply or "") and '"stay_on"' not in blob:
+        bad.append("it says to stay on the same train, but no train in the results "
+                   "continues (each change_here is a real change)")
+    if PLATFORM_PLACEHOLDER.search(reply or ""):
+        bad.append("it shows a platform placeholder; leave platforms out when none is given")
+    return bad

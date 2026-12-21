@@ -159,6 +159,10 @@ class TestJourneys(unittest.TestCase):
         self.assertEqual([leg.line for leg in j.legs], ["Green", "Purple"])
         self.assertEqual(j.stays_on, [True])            # 0-minute "change": same train
 
+    def test_staying_on_is_not_a_change(self):
+        [j] = TT.journeys(sid("Echo"), sid("Foxtrot"), at(MON, "07:50"))
+        self.assertEqual((len(j.legs), j.changes), (2, 0))
+
     def test_beaten_options_are_dropped(self):
         js = TT.journeys(sid("Alpha"), sid("Delta"), at(MON, "07:50"), limit=10)
         for a in js:

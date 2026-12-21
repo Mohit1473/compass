@@ -2,17 +2,17 @@
 
     python -m compass.agent                       # chat (type 'quit' to stop)
     python -m compass.agent --ask "Deer Park to Richmond by 8:30?"
-    python -m compass.agent --check               # test the Gemini key and model
+    python -m compass.agent --check               # test each AI key and time it
     python -m compass.agent --no-ai               # data-only answers, no Gemini
     python -m compass.agent --show-tools          # also print each tool call
 
 Needs the timetable (python -m compass.build D:\\gtfs). Live data is used when
-TRANSPORT_VIC_API_KEY is set; odds when delay history has been collected; Gemini
-when GEMINI_API_KEY is set (GEMINI_MODEL picks the model; default: newest Flash).
+TRANSPORT_VIC_API_KEY is set; odds when delay history has been collected; the AI when
+GROQ_API_KEY and/or GEMINI_API_KEY is set: Groq first, Gemini if Groq is busy
+(COMPASS_AI=gemini,groq reverses it; --model pins one model).
 """
 import argparse
 import json
-import os
 import sys
 import time
 from contextlib import closing
@@ -24,12 +24,20 @@ from ..odds import Odds
 from ..places import Suburbs, suburbs_path
 from ..timetable import Timetable
 from .core import Agent
-from .llm import Gemini, LLMError, rank_models
+from .llm import LLMError, rank_models
+from .providers import configured, make_llm, single
 from .tools import Tools
 
 
 def build_agent(use_ai=True, model=None):
     """An Agent wired to whatever is available. Returns (agent, notes)."""
+    tools, llm, notes = build_parts(use_ai, model)
+    return Agent(tools, llm), notes
+
+
+def build_parts(use_ai=True, model=None):
+    """The shared pieces of an agent: (Tools, the AI client or None, notes). The web
+    app shares one set between every visitor's conversation."""
     tt = Timetable(timetable_path())
     notes = []
     key = secret("TRANSPORT_VIC_API_KEY")
@@ -49,47 +57,56 @@ def build_agent(use_ai=True, model=None):
         notes.append("no suburb list (python -m compass.places download): stations only")
     llm = None
     if use_ai:
-        gkey = secret("GEMINI_API_KEY")
-        if gkey:
-            llm = Gemini(gkey, model or os.environ.get("GEMINI_MODEL") or None,
-                         thinking=os.environ.get("GEMINI_THINKING", Gemini.DEFAULT_THINKING))
-        else:
-            notes.append("no GEMINI_API_KEY: data-only answers")
-    return Agent(Tools(tt, live, odds, suburbs=suburbs), llm), notes
+        llm = make_llm(model)
+        if llm is None:
+            notes.append("no AI key (GROQ_API_KEY or GEMINI_API_KEY): data-only answers")
+    return Tools(tt, live, odds, suburbs=suburbs), llm, notes
 
 
 def check(model=None):
-    """Test the key, then time each kind of request, so a slow step shows up."""
+    """Test each AI provider's key, then time each kind of request."""
     load_env()
-    key = secret("GEMINI_API_KEY")
-    if not key:
-        print("No GEMINI_API_KEY in .env. Copy your key, then run: python -m compass.setkey gemini")
+    targets = [model] if model else configured()
+    if not targets:
+        print("No AI key in .env. Save one: python -m compass.setkey gemini (or groq)")
         return 1
-    client = Gemini(key, model or os.environ.get("GEMINI_MODEL") or None,
-                    thinking=os.environ.get("GEMINI_THINKING", Gemini.DEFAULT_THINKING),
-                    timeout=45)
-    client.MAX_SWITCHES = 0                    # time this one model only
+    ok = True
+    for target in targets:
+        try:
+            client = single(target, timeout=45)
+        except LLMError as e:
+            print(f"{target}: {e}")
+            ok = False
+            continue
+        client.MAX_SWITCHES = 0                # time this one model only
+        print(f"\n== {client.provider} ==")
+        ok = _check_one(client) and ok
+    if len(targets) > 1:
+        print(f"\nCompass tries them in this order: {', '.join(targets)} (set COMPASS_AI to change)")
+    return 0 if ok else 1
+
+
+def _check_one(client):
     started = time.monotonic()
     try:
         names = client.models()
     except LLMError as e:
         print(f"Key check failed: {e}")
-        return 1
-    ranked = rank_models(names)
+        return False
     print(f"1. Key works: {len(names)} models listed in {time.monotonic() - started:.1f} s.")
-    chosen = client.model or (ranked[0] if ranked else None)
-    client.model = chosen
-    print(f"   Testing {chosen}" + ("" if model or os.environ.get("GEMINI_MODEL") else
-                                     " (the newest Flash model)"))
+    if client.provider == "gemini" and not client.model:
+        client.model = (rank_models(names) or [None])[0]
+    print(f"   Testing {client.model}")
     hello = [{"role": "user", "parts": [{"text": "Reply with the single word: ready"}]}]
-    steps = [
-        ("2. Plain request", None, []),
-        (f"3. With thinking level '{client.thinking}'", client.thinking, []),
-        ("4. With Compass's tools", client.thinking, Tools.DECLARATIONS),
-    ]
+    steps = [("2. Plain request", None, [])]
+    if client.provider == "gemini":
+        steps.append((f"3. With thinking level '{client.thinking}'", client.thinking, []))
+    steps.append(("4. With Compass's tools" if client.provider == "gemini" else
+                  "3. With Compass's tools", getattr(client, "thinking", None), Tools.DECLARATIONS))
     ok = True
     for label, thinking, tools in steps:
-        client.thinking = thinking
+        if client.provider == "gemini":
+            client.thinking = thinking
         started = time.monotonic()
         try:
             parts = client.generate("You are a test. Follow the instruction exactly.", hello,
@@ -99,10 +116,9 @@ def check(model=None):
         except LLMError as e:
             ok = False
             print(f"{label}: FAILED after {time.monotonic() - started:.0f} s: {e}")
-    if not ok:
-        print("If step 2 also fails, the problem is the connection or Google's service, not"
-              " Compass. Try another model with --model, or try again later.")
-    return 0 if ok else 1
+    if hasattr(client, "limits_text") and client.limits_text():
+        print(f"   Free limits: {client.limits_text()}")
+    return ok
 
 def show(answer, show_tools, seconds=None, model=None):
     if show_tools:
@@ -122,7 +138,8 @@ def main(argv=None):
     p.add_argument("--check", action="store_true", help="test the Gemini key and model")
     p.add_argument("--no-ai", action="store_true", help="answer from data only, no Gemini")
     p.add_argument("--show-tools", action="store_true", help="print each tool call")
-    p.add_argument("--model", help="use this Gemini model (overrides GEMINI_MODEL)")
+    p.add_argument("--model", help="use only this model, e.g. gemini-3.5-flash or "
+                                   "openai/gpt-oss-120b (Groq)")
     args = p.parse_args(argv)
     if args.check:
         return check(args.model)

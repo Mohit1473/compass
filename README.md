@@ -71,17 +71,33 @@ python -m compass.places download
 python -m compass.places "Point Cook"          # nearest stations
 ```
 
-**Chat with Compass** (Phase 3): save a Gemini key from Google AI Studio with
-`python -m compass.setkey gemini`, then:
+**Chat with Compass** (Phase 3): save a free Groq key (console.groq.com, no card) with
+`python -m compass.setkey groq` and, as a backup, a free Gemini key (Google AI Studio)
+with `python -m compass.setkey gemini`. Then:
 
 ```
-python -m compass.agent --check                 # tests the key, picks a model
+python -m compass.agent --check                 # tests each AI key and times it
 python -m compass.agent                         # chat; type quit to stop
 python -m compass.agent --ask "I'm at Deer Park, can I be in Richmond by 8:30?"
-python -m compass.agent --no-ai --ask "deer park to richmond by 8:30"   # no Gemini
+python -m compass.agent --no-ai --ask "deer park to richmond by 8:30"   # no AI
 ```
 
-**Tests:** `python -m unittest discover -s tests` (169 tests, no network or key needed)
+**Evaluation** (Phase 4): 57 questions scored automatically; see
+[evaluation/README.md](evaluation/README.md).
+
+```
+python -m evaluation.run --no-ai     # rule-based baseline
+python -m evaluation.run --limit 15  # with the AI (resumes where it stopped)
+python -m evaluation.report          # results table -> evaluation/results.md
+```
+
+**Web app** (Phase 5): a chat page with journey cards, on your own computer:
+
+```
+python -m compass.web            # then open http://localhost:8000
+```
+
+**Tests:** `python -m unittest discover -s tests` (235 tests, no network or key needed)
 
 ## What's built so far
 
@@ -97,9 +113,17 @@ python -m compass.agent --no-ai --ask "deer park to richmond by 8:30"   # no Gem
   Two-change trips (common from V/Line towns and outer suburbs) change first at an
   interchange, and are only searched when nothing simpler leaves within 30 minutes,
   so city trips stay fast. Changing between Metro and V/Line allows 5 minutes.
-- **"Same train continues", proven from the data:** Metro Tunnel trains split into two
-  trip numbers at Town Hall; Compass treats them as one train only when both trips
-  share the timetable's block ID (the physical train), never by guessing from times.
+- **"Same train continues", proven from the data:** in the timetable, Metro trains
+  often change trip number mid-journey (at Town Hall in the Metro Tunnel, and at
+  Flinders Street for trains from Southern Cross towards Richmond). Compass treats them
+  as one train only when both trips share the timetable's block ID (the physical
+  train), and doesn't count staying on as a change. Without this, Deer Park to
+  Richmond looked like a two-change trip and the search offered one train an hour
+  instead of every 15–20 minutes.
+- **Deadlines on busy and long trips:** for "by 9", the search starts 30 minutes
+  before and steps back by the trip's travel time only when nothing makes it, then
+  pages forward, so it always reaches the true latest train (Flinders Street to
+  Richmond: 08:56; Craigieburn to Pakenham: 06:50).
 - **Live data** for both networks from Transport Victoria's GTFS Realtime feeds, each
   with its own rate limit (if one network's feed is down, the other still works): delays, cancellations and
   skipped stops, with 30-second caching, rate limiting and a fallback to the last good
@@ -126,7 +150,7 @@ python -m compass.agent --no-ai --ask "deer park to richmond by 8:30"   # no Gem
   says so. Times are grouped into five bands and weekday / Saturday / Sunday, with
   trains before 3 am counted as the previous night's service. A backtest scores it
   against "the timetable is always right" and the network average (Brier score).
-- **The agent (Gemini with tools):** Gemini reads the question and writes the reply,
+- **The agent (an LLM with tools):** the model reads the question and writes the reply,
   but it can only get facts through five read-only tools: `find_station`,
   `plan_trip` (with live delays, history odds and the chance of making a deadline),
   `next_departures`, `nearest_stations` and `line_status`. Every number in a tool result is already
@@ -144,13 +168,34 @@ python -m compass.agent --no-ai --ask "deer park to richmond by 8:30"   # no Gem
   the model only under `untrusted_alert_text`, capped, with a rule never to follow
   it; tools are read-only with validated, length-limited arguments; unknown tools are
   refused; at most 4 model calls per question.
-- **Works without the AI:** if Gemini is busy, out of free quota or not set up,
+- **Two AI providers with automatic failover:** Groq (gpt-oss-120b) answers first; if
+  it is busy or out of free quota, the same question goes to Gemini Flash (and Compass
+  stays with Gemini for that conversation). Groq came first after testing: replies in
+  about a second, where Gemini's free tier took 5–67 s and was often overloaded.
+  Compass keeps the conversation in one internal shape and converts it for each provider (Gemini's format, or the "chat completions" format
+  with tool-call ids used by Groq and Mistral), so a chat can switch providers mid-way.
+  Mistral is supported too, but since November 2026 its free plan has no API access
+  (requests return HTTP 402), so it isn't in the default order. `--model` pins one model.
+- **Works without the AI:** if both AIs are busy, out of free quota or not set up,
   simple questions ("X to Y at 8:10 by 9") are answered straight from the data.
-- **Privacy:** only the trip question and train data are sent to Gemini. On Google's
-  free tier, prompts may be used to improve Google's products, so don't type personal
+- **Privacy:** only the trip question and train data are sent to the AI. On the free
+  tiers, providers may use prompts to improve their products, so don't type personal
   details into the chat.
 - **Safe key handling:** keys live only in `.env`; nothing prints, logs or echoes them,
   and error messages from the server are shown with the key blanked out.
+
+- **The web app:** one page and a small JSON API, standard library only (no web
+  framework). Answers come with journey cards drawn as a strip map of the route in
+  each line's own colour (from the timetable data), showing changes, "stay on"
+  continuations, platforms and which train is the latest that makes a deadline.
+  Each visitor gets their own conversation for 30 minutes. Limits keep a public demo
+  inside the free AI tiers: 12 questions per visitor per 10 minutes, and 2 AI answers
+  a minute overall; past that, the rule-based reader answers from the timetable and
+  says so. Security: a strict Content-Security-Policy (no inline scripts), everything
+  on the page built with `textContent` (an answer can't inject code), a fixed list of
+  served files, a 4 KB request limit, cards built only from listed fields, generic
+  error messages, and logs that record no visitor addresses or questions. Fonts:
+  Atkinson Hyperlegible, made for low-vision readers (SIL Open Font License).
 
 ## Roadmap
 
@@ -158,9 +203,9 @@ python -m compass.agent --no-ai --ask "deer park to richmond by 8:30"   # no Gem
 |---|---|
 | 1 | Timetable, station search, journeys, live data ✅ |
 | 2 | Delay history and the chance of arriving on time ✅ (collecting data) |
-| 3 | The agent: Gemini with tools, answers grounded in data (built) |
-| 4 | Evaluation: accuracy, hallucination and prompt-injection tests |
-| 5 | Web app, deployed live |
+| 3 | The agent: an LLM (Groq, Gemini backup) with tools, answers grounded in data (built) |
+| 4 | Evaluation: accuracy, hallucination and prompt-injection tests (built; AI run in progress) |
+| 5 | Web app (runs locally), then deployed live |
 
 ## Data
 

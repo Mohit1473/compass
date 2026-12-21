@@ -1,0 +1,240 @@
+"""Compass on the web: one chat page and a small JSON API, standard library only.
+
+    python -m compass.web                 # http://127.0.0.1:8000
+    python -m compass.web --host 0.0.0.0 --port 7860   # when hosting
+
+POST /api/ask {"question": "...", "session": "..."} returns the answer text, who
+answered it, and journey cards built from the tool results. GET /api/health says
+what is switched on. Everything else is a fixed list of static files.
+
+Each visitor gets their own conversation (an Agent with memory), kept for
+SESSION_MINUTES. The timetable, live feeds and the AI client are shared.
+
+Limits keep a public demo inside the free AI tiers: each visitor may ask
+PER_VISITOR questions per PER_VISITOR_WINDOW, and the AI answers at most
+AI_PER_MINUTE questions a minute overall. Past that, answers come from Compass's
+own rule-based reader, straight from the timetable, and say so.
+
+Nothing secret leaves the server: replies are the agent's checked text plus data
+fields picked out here, never raw tool output or error details.
+"""
+import re
+import secrets
+import threading
+import time
+from collections import OrderedDict, deque
+from dataclasses import dataclass
+
+SESSION_MINUTES = 30
+MAX_SESSIONS = 300
+PER_VISITOR = 12               # questions...
+PER_VISITOR_WINDOW = 10 * 60   # ...per 10 minutes
+AI_PER_MINUTE = 2              # questions the AI answers per minute, all visitors together
+MAX_BODY = 4096                # bytes in a request
+SESSION_ID = re.compile(r"^[A-Za-z0-9_-]{16,64}$")
+
+
+class Limiter:
+    """At most `limit` events per `window` seconds for each key (sliding window)."""
+
+    def __init__(self, limit, window, clock=time.monotonic, max_keys=5000):
+        self.limit, self.window, self.clock, self.max_keys = limit, window, clock, max_keys
+        self._events = OrderedDict()
+
+    def allow(self, key="all"):
+        now = self.clock()
+        events = self._events.pop(key, None) or deque()
+        while events and events[0] <= now - self.window:
+            events.popleft()
+        allowed = len(events) < self.limit
+        if allowed:
+            events.append(now)
+        self._events[key] = events                  # most recently used last
+        while len(self._events) > self.max_keys:
+            self._events.popitem(last=False)
+        return allowed
+
+    def wait(self, key="all"):
+        """Seconds until `key` may go again (0 if it may now)."""
+        events = self._events.get(key)
+        if not events or len(events) < self.limit:
+            return 0
+        return max(0, int(events[0] + self.window - self.clock()) + 1)
+
+
+class Sessions:
+    """Visitor conversations: id -> Agent, dropped after SESSION_MINUTES unused."""
+
+    def __init__(self, make_agent, clock=time.monotonic, minutes=SESSION_MINUTES,
+                 limit=MAX_SESSIONS):
+        self.make_agent, self.clock = make_agent, clock
+        self.ttl, self.limit = minutes * 60, limit
+        self._items = OrderedDict()
+
+    def get(self, session_id):
+        """(id, agent): the visitor's conversation, or a new one if the id is unknown,
+        expired or malformed. Ids are made here, never taken from the visitor."""
+        now = self.clock()
+        for sid in [s for s, (_, used) in self._items.items() if now - used > self.ttl]:
+            del self._items[sid]
+        if isinstance(session_id, str) and SESSION_ID.match(session_id) \
+                and session_id in self._items:
+            agent, _ = self._items.pop(session_id)
+        else:
+            session_id, agent = secrets.token_urlsafe(18), self.make_agent()
+        self._items[session_id] = (agent, now)
+        while len(self._items) > self.limit:
+            self._items.popitem(last=False)
+        return session_id, agent
+
+    def __len__(self):
+        return len(self._items)
+
+
+# -- what the page shows besides the text: journey and departure cards
+TRIP_FIELDS = ("departs", "arrives", "duration", "changes", "spare_before_deadline",
+               "meets_deadline", "chance_of_arriving_by_deadline", "history", "warning")
+LEG_FIELDS = ("line", "towards", "from", "departs", "to", "arrives", "platform",
+              "change_here", "stay_on", "live", "expected_arrival", "replacement_bus")
+DEPARTURE_FIELDS = ("departs", "line", "towards", "platform", "live")
+
+
+def _line_name(label):
+    return (label or "").removesuffix(" (V/Line)")
+
+
+def cards(answer, colours):
+    """Journey and departure cards from an answer's tool results, newest last.
+    Only listed fields, so nothing unexpected (or untrusted) reaches the page."""
+    out = []
+    for call in answer.tool_calls:
+        result = call.get("result") or {}
+        if not isinstance(result, dict) or "error" in result:
+            continue
+        if call.get("tool") == "plan_trip" and result.get("options"):
+            options = []
+            for o in result["options"]:
+                option = {k: o[k] for k in TRIP_FIELDS if k in o}
+                option["legs"] = []
+                for leg in o.get("legs", []):
+                    item = {k: leg[k] for k in LEG_FIELDS if k in leg}
+                    item["colour"] = colours.get(_line_name(leg.get("line")), "")
+                    item["vline"] = (leg.get("line") or "").endswith("(V/Line)")
+                    option["legs"].append(item)
+                options.append(option)
+            out.append({"kind": "trip", "from": result.get("from"), "to": result.get("to"),
+                        "date": result.get("date"), "arrive_by": result.get("arrive_by"),
+                        "latest": result.get("latest_train_that_makes_it"),
+                        "notes": [n for n in (result.get("station_notes") or [])
+                                  + [result.get(k) for k in ("note_time", "live_note")]
+                                  if n],
+                        "options": options})
+        elif call.get("tool") == "next_departures" and result.get("departures"):
+            deps = []
+            for d in result["departures"]:
+                item = {k: d[k] for k in DEPARTURE_FIELDS if k in d}
+                item["colour"] = colours.get(_line_name(d.get("line")), "")
+                deps.append(item)
+            out.append({"kind": "departures", "station": result.get("station"),
+                        "notes": [result["live_note"]] if result.get("live_note") else [],
+                        "departures": deps})
+    return out[-3:]
+
+
+def short_text(found, answer):
+    """When Compass answers without the AI, the cards carry the details: one or two
+    plain sentences are enough above them."""
+    lines = []
+    if answer.mode == "data":
+        lines.append("The AI's wording didn't pass Compass's checks, so here is the "
+                     "timetable data itself.")
+    for card in found:
+        if card["kind"] == "trip":
+            first = card["options"][0]
+            if card.get("arrive_by"):
+                lines.append(f"The latest train from {card['from']} that gets to {card['to']} "
+                             f"by {card['arrive_by']} leaves at {card['latest']}."
+                             if card.get("latest") else
+                             f"No train from {card['from']} gets to {card['to']} by "
+                             f"{card['arrive_by']}. Here are the nearest options.")
+            else:
+                lines.append(f"The next train from {card['from']} to {card['to']} leaves at "
+                             f"{first['departs']} and arrives at {first['arrives']}.")
+    return "\n".join(lines)          # departures: the card's heading says it all
+
+
+def answered_by(answer, llm):
+    if answer.mode == "ai":
+        model = getattr(llm, "model", "") or ""
+        provider = getattr(llm, "provider", "") or ""
+        if provider == "chain":
+            provider = llm.clients[llm.active].provider
+        name = {"groq": "Groq", "gemini": "Gemini", "mistral": "Mistral"}.get(provider, "AI")
+        return f"{name} ({model}), every number checked against the timetable" \
+            if model else f"{name}, every number checked against the timetable"
+    if answer.mode == "data":
+        return "Compass, straight from the timetable data"
+    return "Compass's simple reader, straight from the timetable (AI not available)"
+
+
+@dataclass
+class Reply:
+    status: int
+    body: dict
+
+
+class App:
+    """The web app without HTTP, so it can be tested directly."""
+
+    def __init__(self, tools, llm, colours=None, notes=(), clock=time.monotonic):
+        from ..agent.core import Agent
+        self.tools, self.llm, self.notes = tools, llm, list(notes)
+        self.colours = colours or {}
+        self.sessions = Sessions(lambda: Agent(tools, llm), clock=clock)
+        self.visitors = Limiter(PER_VISITOR, PER_VISITOR_WINDOW, clock=clock)
+        self.ai = Limiter(AI_PER_MINUTE, 60, clock=clock)
+        # One question at a time: the timetable's database connection is shared, and a
+        # demo's traffic fits easily (Groq answers in a second or two).
+        self.lock = threading.Lock()
+
+    def health(self):
+        return Reply(200, {"ok": True, "ai": self.llm is not None,
+                           "live": self.tools.live is not None,
+                           "odds": self.tools.odds is not None,
+                           "conversations": len(self.sessions)})
+
+    def ask(self, visitor, payload):
+        if not isinstance(payload, dict):
+            return Reply(400, {"error": "Send JSON like {\"question\": \"...\"}."})
+        question = payload.get("question")
+        if not isinstance(question, str) or not question.strip():
+            return Reply(400, {"error": "Type a question first."})
+        if len(question) > 500:
+            return Reply(400, {"error": "That's too long: keep questions under 500 "
+                                        "characters."})
+        if not self.visitors.allow(visitor):
+            wait = self.visitors.wait(visitor)
+            return Reply(429, {"error": f"That's a lot of questions in a few minutes. "
+                                        f"Try again in about {max(1, wait // 60)} min."})
+        with self.lock:
+            session_id, agent = self.sessions.get(payload.get("session"))
+            if self.llm is not None and not self.ai.allow():
+                answer = agent.offline(question, "the AI is busy with other people's questions")
+            else:
+                answer = agent.ask(question)
+        found = cards(answer, self.colours)
+        text = answer.text
+        if answer.mode != "ai" and found:
+            text = short_text(found, answer)       # the cards already show the details
+        return Reply(200, {"session": session_id, "text": text, "mode": answer.mode,
+                           "answered_by": answered_by(answer, self.llm), "cards": found})
+
+
+def line_colours(timetable):
+    """{line name: '#RRGGBB'} from the timetable's route colours."""
+    out = {}
+    for row in timetable.db.execute("SELECT line, colour FROM routes WHERE colour != ''"):
+        colour = (row["colour"] or "").strip().lstrip("#")
+        if re.fullmatch(r"[0-9A-Fa-f]{6}", colour):
+            out.setdefault(row["line"], "#" + colour.upper())
+    return out

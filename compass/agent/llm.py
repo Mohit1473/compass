@@ -10,6 +10,7 @@ sends the model's parts back exactly as received, which keeps them intact.
 """
 import json
 import re
+import time
 import urllib.error
 import urllib.request
 
@@ -46,16 +47,21 @@ def pick_model(names):
 
 
 class Gemini:
+    provider = "gemini"
     # Compass's tools do the hard work, so the model needs little reasoning: "low" keeps
     # answers quick and uses less of the free quota. Gemini 3.8 Flash supports low,
     # medium and high (default medium). Set GEMINI_THINKING to change it, or "" to send
     # no setting (for models that don't take one).
     DEFAULT_THINKING = "low"
 
-    # When a model is overloaded or out of free quota, try up to this many others.
+    # When a model is overloaded, slow or out of free quota: retry it this many times
+    # after a short pause (busy moments usually pass), then try up to MAX_SWITCHES others.
+    RETRIES = 1
+    RETRY_PAUSE = 5
     MAX_SWITCHES = 2
 
-    def __init__(self, api_key, model=None, fetch=None, timeout=60, thinking=DEFAULT_THINKING):
+    def __init__(self, api_key, model=None, fetch=None, timeout=60, thinking=DEFAULT_THINKING,
+                 sleep=None):
         if not api_key:
             raise LLMError("No GEMINI_API_KEY. Save one with: python -m compass.setkey gemini")
         self._key = api_key
@@ -63,6 +69,8 @@ class Gemini:
         self.thinking = thinking or None
         self._backups = None          # other Flash models, best first, filled when needed
         self.switched = []            # models given up on (busy), for the record
+        self.retried = 0              # busy moments that a retry got past
+        self._sleep = sleep or time.sleep
         self._fetch = fetch or self._http
         self._timeout = timeout
 
@@ -124,12 +132,21 @@ class Gemini:
     def generate(self, system, contents, declarations, temperature=0.2):
         """One answer from the model, switching to the next-best Flash model (up to
         MAX_SWITCHES times) when one is overloaded or out of free quota."""
-        for attempt in range(self.MAX_SWITCHES + 1):
-            try:
-                return self._generate(system, contents, declarations, temperature)
-            except LLMError as e:
-                if not e.busy or attempt == self.MAX_SWITCHES or not self._next_model():
-                    raise
+        switches = 0
+        while True:
+            for attempt in range(self.RETRIES + 1):
+                try:
+                    return self._generate(system, contents, declarations, temperature)
+                except LLMError as e:
+                    if not e.busy:
+                        raise
+                    error = e
+                    if attempt < self.RETRIES:
+                        self.retried += 1
+                        self._sleep(self.RETRY_PAUSE * 3 ** attempt)     # 5 s, 15 s, 45 s
+            if switches >= self.MAX_SWITCHES or not self._next_model():
+                raise error
+            switches += 1
 
     def plain(self, contents):
         """The simplest possible request (no tools, no settings), for diagnosing."""
