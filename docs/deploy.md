@@ -2,6 +2,8 @@
 
 ## Render (free, no card)
 
+Live at [compass-y753.onrender.com](https://compass-y753.onrender.com).
+
 Render deploys straight from this GitHub repository using [`render.yaml`](../render.yaml):
 the build downloads PTV's Metro and V/Line timetable and the ABS suburb list, and API keys
 are entered in Render's dashboard, never stored in the repository.
@@ -26,7 +28,7 @@ server (the collector runs on a PC), so on-time odds say there isn't enough hist
 
 The free AI tiers are shared by every visitor: each person may ask 12 questions per
 10 minutes, the AI answers at most 2 questions a minute overall, and past that the
-rule-based reader answers from the timetable and says so.
+rule-based reader answers straight from the timetable.
 
 ## Hugging Face Spaces (needs PRO)
 

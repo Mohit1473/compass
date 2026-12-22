@@ -10,6 +10,9 @@ on the real timetable and live train feed, and tells you the latest train that s
 gets you there. The language model only words the answer: every time, platform and
 percentage comes from a tool, and a guard checks each one before you see it.
 
+**Live demo:** [compass-y753.onrender.com](https://compass-y753.onrender.com) (free hosting:
+the first visit after a quiet spell takes about a minute while the server wakes up)
+
 ![Compass answering a Deer Park to Richmond question with a journey card: V/Line to Southern Cross, change, Frankston line to Richmond](docs/screenshots/web-journey.png)
 
 ## Why Victorian trains
@@ -83,7 +86,7 @@ flowchart LR
   arguments.
 - **Works when the AI doesn't.** If Groq is busy or out of free quota, Gemini answers;
   if neither is available, a rule-based reader answers common questions straight from
-  the timetable, and the page says which one answered.
+  the timetable. Every answer records which of the three produced it.
 - **Built for a public demo on free tiers.** Per-visitor and overall limits, separate
   conversations, a strict Content-Security-Policy, nothing on the page built from raw
   HTML, and logs that record no visitor addresses or questions.
@@ -123,8 +126,8 @@ Before a reply is shown:
   ("by", "before", "arrive"); otherwise it's when you leave.
 
 A reply that fails gets one retry with the problems named. If it fails again, Compass
-shows the tool results in its own words, and the page always says what answered: the
-AI, the data, or the rule-based reader.
+shows the tool results in its own words. Every answer records what produced it (the AI,
+the data, or the rule-based reader), and the evaluation reports the split.
 
 The [evaluation](evaluation/README.md) scores each of its 57 questions on the right
 stations, the right times, grounded numbers, declining out-of-scope requests, resisting

@@ -174,7 +174,6 @@
       session = data.session || session;
       if (data.text) reply.appendChild(words(data.text));
       (data.cards || []).forEach((c) => reply.appendChild(c.kind === "trip" ? tripCard(c) : departuresCard(c)));
-      if (data.answered_by) reply.appendChild(el("p", "source", `Answered by ${data.answered_by}.`));
     } catch (e) {
       waiting.remove();
       reply.appendChild(el("p", "problem", "Couldn't reach Compass. Check your connection and try again."));
@@ -183,7 +182,12 @@
     }
   }
 
-  function resize() { box.style.height = "auto"; box.style.height = `${Math.min(box.scrollHeight, 144)}px`; }
+  // Grow with the text up to six lines; only then show a scrollbar.
+  function resize() {
+    box.style.height = "auto";
+    box.style.height = `${Math.min(box.scrollHeight, 144)}px`;
+    box.style.overflowY = box.scrollHeight > 144 ? "auto" : "hidden";
+  }
 
   form.addEventListener("submit", (e) => {
     e.preventDefault();

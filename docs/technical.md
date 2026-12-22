@@ -186,7 +186,7 @@ python -m compass.web            # then open http://localhost:8000
   Each visitor gets their own conversation for 30 minutes. Limits keep a public demo
   inside the free AI tiers: 12 questions per visitor per 10 minutes, and 2 AI answers
   a minute overall; past that, the rule-based reader answers from the timetable and
-  says so. Security: a strict Content-Security-Policy (no inline scripts), everything
+  the API reports which one answered. Security: a strict Content-Security-Policy (no inline scripts), everything
   on the page built with `textContent` (an answer can't inject code), a fixed list of
   served files, a 4 KB request limit, cards built only from listed fields, generic
   error messages, and logs that record no visitor addresses or questions. Fonts:
