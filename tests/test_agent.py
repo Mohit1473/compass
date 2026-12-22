@@ -382,6 +382,17 @@ class TestAgent(unittest.TestCase):
         self.assertIn("free limit", a.note)
         self.assertIn("08:00 to 08:20", a.text)
 
+    def test_busy_model_and_a_question_the_rules_cant_answer(self):
+        from compass.agent.core import BUSY_REPLY
+        llm = ScriptedLLM(LLMError("Groq's free daily limit is used up for now", busy=True))
+        a = Agent(tools(), llm).ask("I live near the park, how do I get to uni by 10?")
+        self.assertEqual((a.mode, a.text), ("offline", BUSY_REPLY))
+        self.assertIn("free daily limit", a.note)        # the reason is kept, not shown
+        busy = Agent(tools(), ScriptedLLM(LLMError("busy", busy=True)))
+        self.assertEqual(busy.ask("Can you plan my week?").text, BUSY_REPLY)
+        off = Agent(tools(), None).ask("Can you plan my week?")
+        self.assertIn("only cover", off.text)              # no AI at all: say what works
+
     def test_invented_stay_on_gets_a_retry(self):
         llm = ScriptedLLM([TRIP], [text("The 8:00, then stay on the same train.")],
                           [text("The 8:00, arriving 8:20.")])

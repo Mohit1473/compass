@@ -65,6 +65,10 @@ Rules you always follow:
    in time; trains listed before it also make it, earlier."""
 
 
+# What a visitor sees when the AI is out for a while and the rules can't answer either.
+BUSY_REPLY = "Sorry, Compass is running a few minutes late. Please try again shortly."
+
+
 @dataclass
 class Answer:
     text: str
@@ -98,7 +102,7 @@ class Agent:
         try:
             return self._ask_ai(question)
         except LLMError as e:
-            return self.offline(question, str(e))
+            return self.offline(question, str(e), temporary=True)
 
     def _ask_ai(self, question):
         turn = [{"role": "user", "parts": [{"text": question}]}]
@@ -176,18 +180,28 @@ class Agent:
         return answer
 
     # -- without the model
-    def offline(self, question, why):
-        """Rule-based answers for the common shapes of question, straight from data."""
+    def offline(self, question, why, temporary=False):
+        """Rule-based answers for the common shapes of question, straight from data.
+        When the AI is only out for now (busy, or its free quota used up), a question the
+        rules can't answer, or answer only with an error, gets a short apology; the reason
+        stays in the answer's note."""
         request = parse_simple(question, self.now())
+        if request is None and temporary:
+            return Answer(BUSY_REPLY, "offline", note=why)
         if request is None:
             return Answer(
                 f"Sorry, I can't answer that right now: the AI part isn't available ({why}). "
-                "I can still help with simple train questions, like \"Glenferrie to Flinders "
-                "St tomorrow\", \"next trains from Southern Cross\" or \"Frankston line "
-                "status\". I only cover Metro and V/Line trains and Melbourne trams.",
+                "I can still help with simple train and tram questions, like \"Glenferrie to "
+                "Flinders St tomorrow\", \"next trams from Melbourne University\" or "
+                "\"Frankston line status\". I only cover Metro and V/Line trains and "
+                "Melbourne trams.",
                 "offline", note=why)
         name, args = request
         result = self.tools.call(name, args)
+        if temporary and "error" in result:
+            # The rules guessed at a long question and missed ("'how do i get' isn't a
+            # station"): better to say sorry than to show the guess.
+            return Answer(BUSY_REPLY, "offline", note=why)
         results = [{"tool": name, "args": args, "result": result}]
         self.facts = ([result] + self.facts)[:12]
         return Answer(render(results), "offline", results, 0, note=why)
