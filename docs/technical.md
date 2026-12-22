@@ -224,7 +224,13 @@ python -m compass.web            # then open http://localhost:8000
   stops at one corner, train stations still win their own names, and a suburb's name
   inside a street's ("St Kilda" in "St Kilda Rd") goes to the suburb instead, which
   uses its nearest station, or its nearest tram stop when that is within 800 m and the
-  station is more than 1.5 km away.
+  station is more than 1.5 km away. Two stops at one corner (one on each street's
+  line) count as one place, not a question. A bare street ("Collins Street", "Sydney
+  Rd") uses its tram stops: those further than 700 m from the rest are another stretch
+  of the same name (left out, and said so); the stop used is the nearest to the other
+  end of the trip, from a train station the nearest one a short walk from a station,
+  and for departures the one with the most routes. Choosing by distance needs no extra
+  searches, which matters on a free server's tenth of a CPU.
 - **Live trams.** Yarra Trams' trip updates have no delay field (since 2025), so delays
   are worked out as predicted minus timetabled time, after mapping the live trip to its
   stored copy. The tram feeds refresh every 60 seconds and share the 24-calls-a-minute

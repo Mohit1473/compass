@@ -4,6 +4,7 @@ import shutil
 import sqlite3
 import tempfile
 import unittest
+import unittest.mock
 from datetime import date, datetime, timezone
 from pathlib import Path
 
@@ -198,3 +199,46 @@ class TramColour(unittest.TestCase):
         trains = {k: v for k, v in colours.items() if not k.startswith("Route ")}
         self.assertTrue(trains)
         self.assertNotIn(TRAM_GREEN, trains.values())          # trains keep their own
+
+
+class Streets(unittest.TestCase):
+    """A bare street name ("Main Street") uses a tram stop on it, chosen without
+    extra searches, and says which."""
+
+    def setUp(self):
+        import compass.timetable as timetable
+        patcher = unittest.mock.patch.object(timetable, "STREET_GAP_METRES", 5000)
+        patcher.start()                          # the fixture's stops are 2 km apart
+        self.addCleanup(patcher.stop)
+
+    def test_street_key(self):
+        from compass.timetable import street_key
+        self.assertEqual(street_key("Collins Street"), "collins st")
+        self.assertEqual(street_key("St Kilda Road"), "st kilda rd")
+        self.assertIsNone(street_key("Box Hill"))
+        self.assertIsNone(street_key("Street"))
+
+    def test_stops_in_order_along_the_street(self):
+        stops, elsewhere = TT.street_stops("Main Street")
+        names = [s.name for s in stops]
+        self.assertEqual(sorted(names), sorted(["Uni/Main St #5", "Main St/Side St #3",
+                                                "Central Station/Main St #1"]))
+        self.assertEqual(names[1], "Main St/Side St #3")       # the middle one is between
+        self.assertEqual(elsewhere, 0)
+
+    def test_trip_from_a_station_uses_the_stop_a_walk_from_a_station(self):
+        tools = Tools(TT, now=lambda: at("07:00"))
+        result = tools.plan_trip("Alpha", "Main Street", leave_after="07:30")
+        self.assertEqual(result["to"], "Central Station/Main St #1")
+        note = result["station_notes"][0]
+        self.assertIn("Main Street has 3 tram stops", note)
+        self.assertIn("Using Central Station/Main St #1, the nearest to Alpha", note)
+
+    def test_departures_from_a_street(self):
+        tools = Tools(TT, now=lambda: at("07:50"))
+        result = tools.next_departures("Main Street")
+        self.assertIn(result["station"], {s.name for s in TT.street_stops("Main Street")[0]})
+        self.assertIn("Main Street has 3 tram stops", result["station_notes"][0])
+
+    def test_a_station_name_is_not_a_street(self):
+        self.assertIsNone(Tools(TT)._street("Central"))

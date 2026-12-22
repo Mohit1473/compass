@@ -17,6 +17,7 @@ from ..config import TZ
 from ..live import LiveError
 from ..odds import pct, train_key
 from ..status import journey_status, link_live
+from ..timetable import WALK_MAX_METRES, metres_between, street_key
 
 MAX_ARG = 80                      # longest station or line name accepted from the model
 MAX_RESULTS = 5
@@ -226,11 +227,60 @@ class Tools:
                             "covers trains and trams (no buses); try the nearest station or "
                             "tram stop.")
         best, score = matches[0]
-        close = [s.name for s, sc in matches[1:3] if sc >= score - 0.05]
+        # Equally good matches are only a question when they're different places: two
+        # stops at one corner (on each street's tram line) are one place, and trips
+        # walk between them when that's quicker.
+        close = [s.name for s, sc in matches[1:3] if sc >= score - 0.05
+                 and metres_between(best.lat, best.lon, s.lat, s.lon) > WALK_MAX_METRES]
         if close and score < 1.0:
             raise ToolError(f"'{text}' could be {best.name} or {' or '.join(close)}; ask the "
                             "user which one.")
         return best
+
+    def _street(self, text):
+        """For a bare street name with tram stops ("Collins Street", "Sydney Rd"):
+        (its stops in order along the street, stops of that name elsewhere). None when
+        the text names a station or stop well enough, or isn't a street."""
+        text = _text_arg(text, "station")
+        matches = self.tt.find_station(text)
+        if matches and matches[0][1] >= 0.8:
+            return None
+        stops, elsewhere = self.tt.street_stops(text)
+        return (stops, elsewhere) if stops else None
+
+    def _closest_on(self, stops, other):
+        """The stop on a street to use for a trip to or from `other`: the nearest to it
+        in a straight line. From a train station, the nearest stop that is a short walk
+        from a station, since that's where the train gets you (Deer Park to Collins
+        Street: the Southern Cross end, not the Docklands end). No extra searches."""
+        def far(stop):
+            return metres_between(other.lat, other.lon, stop.lat, stop.lon)
+        if other.mode == "train":
+            linked = [s for s in stops if any(self.tt.station_mode(b) == "train"
+                                              for b, _ in self.tt.walks(s.station_id))]
+            if linked:
+                return min(linked, key=far)
+        return min(stops, key=far)
+
+    @staticmethod
+    def _street_note(text, street, chosen, why):
+        """What to tell the user about a street: which stop is used, and how to pick
+        another (shown on the trip card too)."""
+        stops, elsewhere = street
+        key = street_key(text)
+        def parts(stop):
+            return stop.name.split(" #")[0].split("/")
+        name = next((p for p in parts(chosen) if street_key(p) == key), text.strip())
+        example = next((p for s in stops[len(stops) // 3:] + stops for p in parts(s)
+                        if s != chosen and street_key(p) not in (None, key)), None)
+        note = (f"{text.strip()} has {len(stops)} tram stops, from {stops[0].name} to "
+                f"{stops[-1].name}. Using {chosen.name}, {why}.")
+        if example:
+            note += f" For another stop, add the cross street, e.g. \"{name} and {example}\"."
+        if elsewhere:
+            note += (f" A {name} elsewhere ({elsewhere} stop{'s' if elsewhere > 1 else ''}) "
+                     "isn't included.")
+        return note
 
     def _when(self, hhmm_text, day_text=None):
         now = self.now()
@@ -361,9 +411,28 @@ class Tools:
 
     def plan_trip(self, origin, destination, leave_after=None, date=None, arrive_by=None):
         notes = []
-        o, d = self._station(origin, notes), self._station(destination, notes)
+        o_street, d_street = self._street(origin), self._street(destination)
+        o = None if o_street else self._station(origin, notes)
+        d = None if d_street else self._station(destination, notes)
+        if o is None and d is None:                 # street to street: the middle of one
+            o = o_street[0][len(o_street[0]) // 2]
+        if o is None:
+            o = self._closest_on(o_street[0], d)
+        if d is None:
+            d = self._closest_on(d_street[0], o)
         if o.station_id == d.station_id:
             raise ToolError("origin and destination are the same station")
+        journeys, when, deadline = self._search(o, d, leave_after, date, arrive_by)
+        if o_street:
+            notes.append(self._street_note(origin, o_street, o, "near the middle of it"
+                                           if d_street else f"the nearest to {d.name}"))
+        if d_street:
+            notes.append(self._street_note(destination, d_street, d,
+                                           f"the nearest to {o.name}"))
+        return self._trip_result(o, d, journeys, when, deadline, notes)
+
+    def _search(self, o, d, leave_after, date, arrive_by):
+        """The journeys between two places: (journeys, searched from, deadline)."""
         deadline = self._when(arrive_by, date) if arrive_by else None
         if deadline is not None and not date and deadline <= self.now():
             deadline += timedelta(days=1)          # "by 9" asked after 9: tomorrow
@@ -381,6 +450,9 @@ class Tools:
                 journeys = (making_it + late)[:MAX_RESULTS]    # late ones are labelled
         else:
             journeys, when = self._before_deadline(o.station_id, d.station_id, deadline)
+        return journeys, when, deadline
+
+    def _trip_result(self, o, d, journeys, when, deadline, notes):
         soon = self.now() + LIVE_WINDOW
         if any(j.departs <= soon for j in journeys):
             trips, live_note = self._live_trips(when.date())
@@ -464,7 +536,17 @@ class Tools:
 
     def next_departures(self, station, line=None, after=None):
         notes = []
-        s = self._station(station, notes)
+        street = self._street(station)
+        if street:
+            # A street: the stop on it with the most routes (the middle one if tied).
+            stops = street[0]
+            middle = len(stops) // 2
+            s = max(stops, key=lambda st: (len(self.tt.lines_at(st.station_id)),
+                                           -abs(stops.index(st) - middle)))
+            notes.append(self._street_note(station, street, s, "the stop on it with the "
+                                                               "most tram routes"))
+        else:
+            s = self._station(station, notes)
         if line is not None:
             line = self._line(line)
         when = self._when(after)

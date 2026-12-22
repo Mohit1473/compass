@@ -480,6 +480,27 @@ def _normalise(text):
     return re.sub(r"\s+", " ", text).strip()
 
 
+# Street types as people type them, and as PTV writes them in tram stop names.
+STREET_TYPES = {"street": "st", "st": "st", "road": "rd", "rd": "rd", "avenue": "ave",
+                "ave": "ave", "av": "ave", "parade": "pde", "pde": "pde", "highway": "hwy",
+                "hwy": "hwy", "boulevard": "bvd", "blvd": "bvd", "bvd": "bvd",
+                "esplanade": "esp", "esp": "esp", "drive": "dr", "dr": "dr", "grove": "gr",
+                "gr": "gr", "crescent": "cres", "cres": "cres", "terrace": "tce", "tce": "tce",
+                "place": "pl", "pl": "pl", "court": "ct", "ct": "ct", "way": "way",
+                "lane": "la", "la": "la"}
+# Tram stops on one street further apart than this are on separate stretches (Collins
+# St in the city, and the Collins St in Thornbury).
+STREET_GAP_METRES = 700
+
+
+def street_key(text):
+    """'Collins Street' -> 'collins st'; None if it doesn't end in a street type."""
+    words = re.sub(r"[^a-z0-9' ]", " ", text.lower()).split()
+    if len(words) < 2 or words[-1] not in STREET_TYPES:
+        return None
+    return " ".join(words[:-1] + [STREET_TYPES[words[-1]]])
+
+
 # Words that don't tell two tram stops apart.
 _GENERIC = {"st", "rd", "street", "road", "ave", "av", "pde", "hwy", "station", "stop",
             "and", "the", "at", "corner", "of", "cnr", "tram", "nr", "near"}
@@ -521,6 +542,32 @@ class Timetable:
 
     # Below this a match is a guess ("airport" -> "Aircraft"), so it isn't offered.
     MIN_MATCH = 0.65
+
+    def street_stops(self, text):
+        """The tram stops on a street, for a bare street name ('Collins Street'):
+        (the stops on its main stretch, in order from one end to the other; how many
+        other stops share the street's name elsewhere). ([], 0) if it isn't a street
+        with tram stops."""
+        key = street_key(text)
+        if key is None:
+            return [], 0
+        found = [s for s in self._stations if s.mode == "tram" and any(
+            street_key(part) == key for part in s.name.split(" #")[0].split("/"))]
+        if not found:
+            return [], 0
+        groups = []                                  # stretches: stops chained by gaps
+        for stop in found:
+            near = [g for g in groups if any(
+                metres_between(stop.lat, stop.lon, o.lat, o.lon) <= STREET_GAP_METRES
+                for o in g)]
+            merged = [stop] + [o for g in near for o in g]
+            groups = [g for g in groups if g not in near] + [merged]
+        main = max(groups, key=len)
+        # Order along the street: from one end (the stop furthest from the others).
+        end = max(main, key=lambda a: max(metres_between(a.lat, a.lon, b.lat, b.lon)
+                                          for b in main))
+        main.sort(key=lambda s: (metres_between(end.lat, end.lon, s.lat, s.lon), s.name))
+        return main, len(found) - len(main)
 
     def find_station(self, text, limit=5):
         """Best matches for what someone typed, best first, as (station, score 0-1).

@@ -80,7 +80,9 @@ flowchart LR
   pair of stops across the road becomes one place, and stops within 250 m of a station
   or each other are linked by a walk (straight line × 1.3, at walking pace, plus a
   minute). A change can include that walk: *train to Melbourne Central, walk 3 minutes
-  to the Swanston St stop, tram 67 to Melbourne University*.
+  to the Swanston St stop, tram 67 to Melbourne University*. A street works as a
+  place too: "Deer Park to Collins Street by 9" uses the Collins St stop nearest where
+  the train gets in (Southern Cross), and says how to pick another corner.
 - **Trams on a free server.** The tram feed is several times the size of the trains:
   around 150,000 trips and 7 million stop times. Compass stores each distinct day once
   (fingerprinted while streaming the file), keeps only the next six weeks, and maps the
