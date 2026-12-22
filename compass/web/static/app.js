@@ -161,8 +161,12 @@
     const mine = turn("you");
     mine.appendChild(el("p", null, question));
     const reply = turn("compass");
-    const waiting = el("p", "thinking", "Checking the timetable…");
+    // Steps every answer goes through, shown while it's on its way.
+    const waiting = el("p", "thinking", "Thinking");
+    waiting.setAttribute("role", "status");
     reply.appendChild(waiting);
+    const steps = [[1500, "Searching the timetable"], [6000, "Checking every time against the data"]];
+    const timers = steps.map(([ms, text]) => setTimeout(() => { waiting.textContent = text; }, ms));
     scrollDown(mine);
     try {
       const res = await fetch("/api/ask", {
@@ -171,6 +175,7 @@
       });
       let data = {};
       try { data = await res.json(); } catch (e) { data = {}; }
+      timers.forEach(clearTimeout);
       waiting.remove();
       if (!res.ok) {
         reply.appendChild(el("p", "problem", data.error || "Something went wrong. Please try again."));
@@ -180,6 +185,7 @@
       if (data.text) reply.appendChild(words(data.text));
       (data.cards || []).forEach((c) => reply.appendChild(c.kind === "trip" ? tripCard(c) : departuresCard(c)));
     } catch (e) {
+      timers.forEach(clearTimeout);
       waiting.remove();
       reply.appendChild(el("p", "problem", "Couldn't reach Compass. Check your connection and try again."));
     } finally {

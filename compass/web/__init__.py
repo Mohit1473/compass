@@ -150,11 +150,9 @@ def cards(answer, colours):
 
 def short_text(found, answer):
     """When Compass answers without the AI, the cards carry the details: one or two
-    plain sentences are enough above them."""
+    plain sentences are enough above them. (Which of the three answered is still in the
+    API's answered_by field and the evaluation records; the page doesn't show it.)"""
     lines = []
-    if answer.mode == "data":
-        lines.append("The AI's wording didn't pass Compass's checks, so here is the "
-                     "timetable data itself.")
     for card in found:
         if card["kind"] == "trip":
             first = card["options"][0]

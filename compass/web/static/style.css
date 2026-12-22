@@ -67,6 +67,10 @@ body {
 .compass .words ul { margin: .5rem 0; padding-left: 1.25rem; }
 .compass .words li { margin: .2rem 0; }
 .thinking { color: var(--slate); }
+.thinking::after { content: "…"; display: inline-block; width: 1.2em; text-align: left;
+  animation: dots 1.2s steps(4, end) infinite; overflow: hidden; vertical-align: bottom; }
+@keyframes dots { from { width: 0; } to { width: 1.2em; } }
+@media (prefers-reduced-motion: reduce) { .thinking::after { animation: none; } }
 .problem { color: var(--late); font-weight: 600; }
 
 /* -- journey card: a strip map of the trip */
