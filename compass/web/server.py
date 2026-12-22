@@ -108,8 +108,10 @@ def make_handler(app, trust_proxy=False, frame_ancestors="'self'", quiet=False):
         do_DELETE = do_PATCH = do_PUT
 
         def log_message(self, fmt, *args):
-            # Method, path and status only: no visitor addresses, no questions.
-            if not quiet and args and isinstance(args[0], str):
+            # Method, path and status only: no visitor addresses, no questions. Render
+            # checks /api/health every few seconds; those lines would bury everything else.
+            if not quiet and args and isinstance(args[0], str) \
+                    and " /api/health" not in args[0]:
                 sys.stderr.write(f"{args[0].split(' HTTP')[0]} -> {args[1] if len(args) > 1 else ''}\n")
 
     return Handler
