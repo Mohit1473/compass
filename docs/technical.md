@@ -89,6 +89,9 @@ python -m evaluation.report          # results table -> evaluation/results.md
 python -m compass.web            # then open http://localhost:8000
 ```
 
+**Put it online:** see [deploy.md](deploy.md) (Hugging Face Spaces, free). On a server,
+`python -m compass.build --download` fetches PTV's timetable and builds it in one step.
+
 **Tests:** `python -m unittest discover -s tests` (no network or key needed)
 
 ## How each part works

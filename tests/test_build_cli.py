@@ -33,6 +33,37 @@ class BuildCliTests(unittest.TestCase):
         self.assertIn("Metro, V/Line", out.getvalue())
         self.assertTrue(db.exists())
 
+    def _whole_download(self):
+        """A stand-in for PTV's gtfs.zip: folders 1, 2 and a tram folder to skip."""
+        whole = self.tmp / "whole.zip"
+        import zipfile
+        with zipfile.ZipFile(whole, "w") as z:
+            z.write(self.tmp / "gtfs" / "2" / "google_transit.zip", "2/google_transit.zip")
+            z.write(self.tmp / "gtfs" / "1" / "google_transit.zip", "1/google_transit.zip")
+            z.writestr("3/google_transit.zip", b"trams, not wanted")
+        return whole
+
+    def test_download_keeps_only_metro_and_vline(self):
+        whole = self._whole_download()
+
+        class Response(io.BytesIO):
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                self.close()
+
+        target = self.tmp / "dl"
+        target.mkdir()
+        with mock.patch("urllib.request.urlopen", return_value=Response(whole.read_bytes())):
+            build_cli.download(target)
+        self.assertEqual(sorted(p.name for p in target.iterdir()), ["1", "2"])
+        self.assertEqual([z.parent.name for z in build_cli.find_zips(target)], ["2", "1"])
+
+    def test_download_must_be_https(self):
+        with self.assertRaises(ValueError):
+            build_cli.download(self.tmp, "http://example.com/gtfs.zip")
+
     def test_empty_folder_explains(self):
         empty = self.tmp / "empty"
         empty.mkdir()
