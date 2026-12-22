@@ -239,10 +239,19 @@ class App:
                            "answered_by": answered_by(answer, self.llm), "cards": found})
 
 
+# PTV's colour for trams on its maps and signs: every route the same green, so a trip
+# reads as train, then tram, at a glance (each route's own colour is in the data too).
+TRAM_GREEN = "#78BE20"
+
+
 def line_colours(timetable):
-    """{line name: '#RRGGBB'} from the timetable's route colours."""
+    """{line name: '#RRGGBB'}: the timetable's route colours for trains, PTV's tram
+    green for every tram route."""
     out = {}
-    for row in timetable.db.execute("SELECT line, colour FROM routes WHERE colour != ''"):
+    for row in timetable.db.execute("SELECT line, colour, network FROM routes"):
+        if row["network"] == "Tram":
+            out.setdefault(row["line"], TRAM_GREEN)
+            continue
         colour = (row["colour"] or "").strip().lstrip("#")
         if re.fullmatch(r"[0-9A-Fa-f]{6}", colour):
             out.setdefault(row["line"], "#" + colour.upper())

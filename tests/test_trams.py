@@ -188,3 +188,13 @@ class NewerFeeds(unittest.TestCase):
                 tt.db.close()
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
+
+
+class TramColour(unittest.TestCase):
+    def test_every_tram_route_is_tram_green(self):
+        from compass.web import TRAM_GREEN, line_colours
+        colours = line_colours(TT)
+        self.assertEqual(colours["Route 1"], TRAM_GREEN)       # the feed says B5BD00
+        trains = {k: v for k, v in colours.items() if not k.startswith("Route ")}
+        self.assertTrue(trains)
+        self.assertNotIn(TRAM_GREEN, trains.values())          # trains keep their own

@@ -27,7 +27,7 @@ answers it.
 | You ask | Compass uses | You get |
 |---|---|---|
 | "I live in Deer Park. How do I get to Richmond by 9?" | ABS suburbs, the timetable | Your nearest station and the latest train that makes it |
-| "Box Hill to Melbourne University at 8am" | The timetable and walking links | Train to Melbourne Central, a 4-minute walk, then tram 67 |
+| "Box Hill to Melbourne University at 8am" | The timetable and walking links | Train to Melbourne Central, a 3-minute walk, then tram 67 |
 | "Next trams from Melbourne University" | The timetable and live feed | Departures by route, with live delays |
 | "Is the Frankston line running normally?" | The live feed and alerts | Trains running, delays and cancellations |
 | "Glenferrie to Flinders Street by 9: will I make it?" | Compass's own delay history | The chance of arriving on time, and how many trips it's based on |
@@ -79,7 +79,7 @@ flowchart LR
 - **Trains and trams in one trip.** Tram stops have no stations in PTV's data, so each
   pair of stops across the road becomes one place, and stops within 250 m of a station
   or each other are linked by a walk (straight line × 1.3, at walking pace, plus a
-  minute). A change can include that walk: *train to Melbourne Central, walk 4 minutes
+  minute). A change can include that walk: *train to Melbourne Central, walk 3 minutes
   to the Swanston St stop, tram 67 to Melbourne University*.
 - **Trams on a free server.** The tram feed is several times the size of the trains:
   around 150,000 trips and 7 million stop times. Compass stores each distinct day once
@@ -110,9 +110,9 @@ flowchart LR
 
 ## See it in action
 
-![A train and tram trip: Belgrave line to Melbourne Central, a 4-minute walk, then tram 67 to Melbourne University](docs/screenshots/web-tram.png)
+![A train and tram trip: Belgrave line to Melbourne Central, a 3-minute walk, then tram 67 to Melbourne University](docs/screenshots/web-tram.png)
 
-| On a phone | Tram departures, in route colours |
+| On a phone | Tram departures, in tram green |
 |---|---|
 | ![Compass on a phone with example questions](docs/screenshots/web-phone-start.png) | ![Next trams from Melbourne University on a phone](docs/screenshots/web-phone-departures.png) |
 
