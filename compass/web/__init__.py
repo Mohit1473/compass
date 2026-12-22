@@ -20,6 +20,7 @@ fields picked out here, never raw tool output or error details.
 """
 import re
 import secrets
+import sys
 import threading
 import time
 from collections import OrderedDict, deque
@@ -228,9 +229,14 @@ class App:
         with self.lock:
             session_id, agent = self.sessions.get(payload.get("session"))
             if self.llm is not None and not self.ai.allow():
-                answer = agent.offline(question, "the AI is busy with other people's questions")
+                answer = agent.offline(question, "the AI is busy with other people's questions",
+                                       temporary=True)
             else:
                 answer = agent.ask(question)
+        if self.llm is not None and answer.mode != "ai" and answer.note:
+            # Why the AI didn't answer, for the server log (Render's Logs tab): never the
+            # question, the visitor or a key (provider errors blank keys out).
+            sys.stderr.write(f"AI not used ({answer.mode}): {answer.note[:200]}\n")
         found = cards(answer, self.colours)
         text = answer.text
         if answer.mode != "ai" and found:

@@ -49,19 +49,28 @@ def clean(raw):
 
 
 KEY_PATTERN = re.compile(r"^[A-Za-z0-9_.+/=~-]{20,}$")
+# Long things that are not keys but get copied next to one: web addresses, domains and
+# resource names such as Google's "projects/123456789012".
+NOT_A_KEY = re.compile(r"^(https?://.*|[a-z0-9-]+(\.[a-z0-9-]+)+(/.*)?|[a-z]+/\d+)$")
+
+
+def _key_like(part):
+    return bool(KEY_PATTERN.match(part)) and not NOT_A_KEY.match(part) \
+        and any(c.isdigit() for c in part) and any(c.isalpha() for c in part)
 
 
 def pick_key(text):
     """From copied text that may include labels, return (key, note) or (None, reason).
 
-    A key is one run of letters, digits, '-' or '_' at least 20 long. If exactly
-    one part of the text looks like that, it is used and the rest ignored.
+    A key is one run of letters and digits (with '-', '_' and the like) at least 20
+    long, and not a web address or a resource name like "projects/123456789012". If
+    exactly one part of the text looks like that, it is used and the rest ignored.
     """
     parts = text.split()
     if len(parts) == 1:
         return parts[0], ""
     keys = [p.strip("'\",;") for p in parts]
-    keys = [k for k in keys if KEY_PATTERN.match(k)]
+    keys = [k for k in keys if _key_like(k)]
     if len(keys) == 1:
         return keys[0], f"Ignored {len(parts) - 1} other bit(s) of copied text around the key."
     if not keys:

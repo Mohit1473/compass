@@ -60,6 +60,13 @@ class SetKeyTests(unittest.TestCase):
         key = "abc.DEF_123+xyz/987=="
         self.assertEqual(setkey.pick_key(f"Token {key}")[0], key)
 
+    def test_pick_key_skips_addresses_and_project_names(self):
+        key = "AIzaSyA1b2C3d4E5f6G7h8I9j0KlMnOpQrStUvW"
+        copied = (f"compass projects/123456789012 aistudio.google.com/apikey "
+                  f"https://ai.google.dev/docs {key} Copy")
+        self.assertEqual(setkey.pick_key(copied)[0], key)
+        self.assertIsNone(setkey.pick_key("Name compass Project projects/123456789012")[0])
+
     def test_shape_hides_text(self):
         text = setkey.shape(["Hello", "secret-123"])
         self.assertNotIn("Hello", text)
