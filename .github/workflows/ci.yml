@@ -1,0 +1,43 @@
+# Runs on every push and pull request. The tests use small made-up timetables and a
+# scripted AI, so no network access or API keys are needed (and none are stored here).
+name: CI
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  tests:
+    name: Tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+          cache: pip
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+      - name: Run the test suite
+        run: python -m unittest discover -s tests
+
+  security:
+    name: Security scans
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+          cache: pip
+      - name: Install dependencies and scanners
+        run: pip install -r requirements.txt -r requirements-dev.txt
+      - name: Bandit static analysis
+        run: bandit -r compass evaluation -q
+      - name: pip-audit for known vulnerabilities in dependencies
+        run: pip-audit -r requirements.txt

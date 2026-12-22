@@ -131,7 +131,9 @@ class Tools:
             return {"error": "arguments must be an object"}
         try:
             allowed = inspect.signature(handler).parameters
-            return handler(**{k: v for k, v in args.items() if k in allowed})
+            # Models sometimes send optional settings as null or "": treat as not given.
+            return handler(**{k: v for k, v in args.items()
+                              if k in allowed and v is not None and v != ""})
         except ToolError as e:
             return {"error": str(e)}
         except TypeError:

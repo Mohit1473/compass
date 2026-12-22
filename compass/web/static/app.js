@@ -127,8 +127,9 @@
       if (d.colour) li.style.setProperty("--line", d.colour);
       li.appendChild(el("span", "t", d.departs));
       li.appendChild(el("span", "bar"));
-      const what = el("span", null, `${d.line} line towards ${d.towards}` +
-        (d.platform ? `, platform ${d.platform}` : "") + (d.live ? ` (${d.live})` : ""));
+      const vline = / \(V\/Line\)$/.test(d.line || "");
+      const what = el("span", null, lineLabel({ line: d.line, vline, towards: d.towards,
+        platform: d.platform }) + (d.live ? ` (${d.live})` : ""));
       li.appendChild(what);
       ul.appendChild(li);
     });

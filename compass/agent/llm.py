@@ -23,9 +23,10 @@ SKIP_WORDS = ("lite", "image", "tts", "audio", "live", "embedding", "exp", "visi
 class LLMError(Exception):
     """The model couldn't answer. `busy` is True for rate limits and overload."""
 
-    def __init__(self, message, busy=False):
+    def __init__(self, message, busy=False, retry=False):
         super().__init__(message)
         self.busy = busy
+        self.retry = retry          # worth one more try with the same provider
 
 
 def rank_models(names):

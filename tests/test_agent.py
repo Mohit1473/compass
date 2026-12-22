@@ -402,6 +402,10 @@ class TestAgent(unittest.TestCase):
         a = Agent(tools(), llm).ask("Alpha to Central, need to arrive by 8:21")
         self.assertEqual(a.tool_calls[0]["args"].get("arrive_by"), "08:21")
 
+    def test_null_and_blank_settings_are_ignored(self):
+        r = tools().call("next_departures", {"station": "Alpha", "after": None, "line": ""})
+        self.assertNotIn("error", r)
+
     def test_odd_spaces_become_plain_ones(self):
         llm = ScriptedLLM([TRIP], [text("The 8:00\u202fam, arriving 8:20\u00a0am.")])
         a = Agent(tools(), llm).ask("Alpha to Central?")

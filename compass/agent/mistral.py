@@ -10,6 +10,7 @@ Mistral requires every tool message to carry the id of the call it answers. Ids 
 kept on the parts; calls that never had one (from Gemini) get a stable 9-character id.
 """
 import hashlib
+import copy
 import json
 import urllib.error
 import urllib.request
@@ -71,10 +72,22 @@ def to_messages(system, contents):
     return messages
 
 
+def _nullable_optionals(parameters):
+    """Optional settings may come back as null: some providers (Groq) check the model's
+    tool calls against the schema and reject the whole reply otherwise."""
+    params = copy.deepcopy(parameters or {"type": "object", "properties": {}})
+    required = set(params.get("required") or [])
+    for name, prop in (params.get("properties") or {}).items():
+        kind = prop.get("type")
+        if name not in required and isinstance(kind, str):
+            prop["type"] = [kind, "null"]
+    return params
+
+
 def to_tools(declarations):
     return [{"type": "function", "function": {
         "name": d["name"], "description": d.get("description", ""),
-        "parameters": d.get("parameters") or {"type": "object", "properties": {}}}}
+        "parameters": _nullable_optionals(d.get("parameters"))}}
         for d in declarations]
 
 
@@ -205,6 +218,12 @@ class ChatCompletions:
             return LLMError(f"{self.name} is overloaded right now", busy=True)
         if code in (401, 403):
             return LLMError(f"{self.name} refused the key (check {self.KEY_NAME})")
+        text = (detail or "").lower()
+        if code == 400 and ("tool call validation" in text or "tool_use_failed" in text
+                            or "failed to call a function" in text):
+            # The model wrote a malformed tool call; a second try usually gets it right.
+            return LLMError(f"{self.name}'s model wrote a tool call that didn't fit the "
+                            "tool's settings", retry=True)
         return LLMError(f"{self.name} returned HTTP {code}" + (f": {detail}" if detail else ""))
 
     def models(self):
@@ -237,12 +256,20 @@ class ChatCompletions:
             body["tools"] = to_tools(declarations)
             body["tool_choice"] = "auto"
         body = self._extra(body)
+        fixed_once = False
         for attempt in range(self.RETRIES + 1):
             try:
                 return self._complete(body)
             except LLMError as e:
+                if e.retry and not fixed_once:
+                    fixed_once = True               # one quick retry, no pause
+                    self.retried += 1
+                    try:
+                        return self._complete(body)
+                    except LLMError as again:
+                        e = again
                 if not e.busy or attempt == self.RETRIES:
-                    raise
+                    raise e
                 self.retried += 1
                 self._sleep(self.RETRY_PAUSES[min(attempt, len(self.RETRY_PAUSES) - 1)])
 

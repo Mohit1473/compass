@@ -188,6 +188,23 @@ class TestGroq(unittest.TestCase):
         tool = [m for m in to_messages("", contents) if m["role"] == "tool"][0]
         self.assertEqual(tool["content"], '{"result":{"a":1,"b":[1,2]}}')
 
+    def test_optional_settings_may_be_null(self):
+        tools = {t["function"]["name"]: t["function"]["parameters"]
+                 for t in to_tools(Tools.DECLARATIONS)}
+        dep = tools["next_departures"]["properties"]
+        self.assertEqual(dep["station"]["type"], "string")          # required: unchanged
+        self.assertEqual(dep["after"]["type"], ["string", "null"])
+        self.assertEqual(Tools.DECLARATIONS[2]["parameters"]["properties"]["after"]["type"],
+                         "string")                                   # Gemini's copy untouched
+
+    def test_a_malformed_tool_call_is_retried_once(self):
+        bad = LLMError("bad call", retry=True)
+        fetch = FakeFetch(bad, message("ok"))
+        self.assertEqual(Groq("K", fetch=fetch, sleep=lambda s: None).generate("s", [], []),
+                         [{"text": "ok"}])
+        with self.assertRaises(LLMError):
+            Groq("K", fetch=FakeFetch(bad, bad), sleep=lambda s: None).generate("s", [], [])
+
     def test_limits_from_headers(self):
         llm = Groq("K")
         llm._note_limits({"x-ratelimit-remaining-requests": "812",

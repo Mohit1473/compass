@@ -1,216 +1,152 @@
 # Compass
 
-An AI agent for Victorian train commuters (Metro and V/Line). Ask *"Will I make it from Glenferrie to
-Flinders Street by 9?"* and Compass checks the timetable, live train positions and
-delays, disruptions and how late that line usually runs, then answers with a chance of
-arriving on time, the reasons and the next best option.
+[![CI](https://github.com/Mohit1473/compass/actions/workflows/ci.yml/badge.svg)](https://github.com/Mohit1473/compass/actions/workflows/ci.yml)
 
-Every number it gives comes from data, not from the language model.
+**Train trips across Victoria, answered from the data, not made up.**
 
-**Status: in development.** Phase 1 (timetable, station search, journeys and live data)
-is done, now covering Metro and V/Line together. Phase 2 (delay history and on-time
-odds) is built; the odds sharpen as the collector gathers more days.
+Compass is an AI agent for Metro and V/Line commuters. Ask *"I live in Deer Park. How
+do I get to Richmond by 9 tomorrow?"* and it finds your nearest station, plans the trip
+on the real timetable and live train feed, and tells you the latest train that still
+gets you there. The language model only words the answer: every time, platform and
+percentage comes from a tool, and a guard checks each one before you see it.
 
-## Run it
+![Compass answering a Deer Park to Richmond question with a journey card: V/Line to Southern Cross, change, Frankston line to Richmond](docs/screenshots/web-journey.png)
 
-Needs Python 3.11 or later.
+## Why Victorian trains
 
-```
-python -m venv .venv
-.venv\Scripts\activate          # macOS/Linux: source .venv/bin/activate
-pip install -r requirements.txt
-```
+Train apps answer with the timetable. The questions commuters actually ask are
+different: *can I still make it by 9?*, *where do I change?*, *is my line running
+normally?* A general AI chatbot will answer those confidently, with times it made up.
+Compass puts the language model on rails: it understands the question, and the data
+answers it.
 
-**Build the timetable** from the public GTFS download (the PTV GTFS zip from
-data.vic.gov.au, unzipped). Point it at the download folder and it builds Metro
-(folder `2`) and V/Line (folder `1`) together:
+| You ask | Compass uses | You get |
+|---|---|---|
+| "I live in Deer Park. How do I get to Richmond by 9?" | ABS suburbs, the timetable | Your nearest station and the latest train that makes it |
+| "Next trains from Southern Cross" | The timetable and live feed | Departures with platforms and live delays |
+| "Is the Frankston line running normally?" | The live feed and alerts | Trains running, delays and cancellations |
+| "Glenferrie to Flinders Street by 9: will I make it?" | Compass's own delay history | The chance of arriving on time, and how many trips it's based on |
 
-```
-python -m compass.build path\to\gtfs
-```
+## How it works
 
-**Plan a trip:**
+1. **Ask in your own words.** A suburb ("I live in Point Cook"), a station, a deadline
+   ("by 9"), a leaving time ("at 7:50am"), or a follow-up ("and the one after?").
+2. **The model chooses tools.** It can only reach facts through five read-only tools:
+   find a station, plan a trip, list departures, find the nearest stations to a
+   suburb, and check a line's status.
+3. **The tools answer from data.** The PTV timetable for Metro and V/Line (321 stations,
+   about 54,000 trips), Transport Victoria's live GTFS Realtime feeds, a delay history
+   Compass collects itself, and the ABS list of every Victorian suburb.
+4. **Guards check the reply.** Every number must appear in that turn's tool results,
+   and claims such as "stay on the same train" must be backed by the data. A reply that
+   fails gets one retry; if it fails again, Compass writes the answer from the data itself.
+5. **You get the answer and a journey card**, drawn as a strip map in each line's own
+   colours, with changes, platforms and the latest train that makes your deadline.
 
-```
-python -m compass "Glenferrie" "Flinders St"
-python -m compass footscray anzac --at 08:30 --date 2026-12-21
-python -m compass "deer park" richmond --at 07:30     # V/Line, then Metro
-```
-
-**Add live data:** get a free key from the
-[Transport Victoria Open Data Portal](https://opendata.transport.vic.gov.au) (My Account →
-Profile → API tokens), copy it, then run `python -m compass.setkey`. It reads the key
-from the clipboard and saves it to `.env`, which is never committed. Then:
-
-```
-python -m compass.probe                           # checks the live feed works
-python -m compass "Glenferrie" "Flinders St" --live
-```
-
-**Collect delay history** (Phase 2): leave this running in its own terminal. It polls
-the Metro and V/Line feeds once a minute and stores each train's delay at each stop.
-
-```
-python -m compass.collect          # Ctrl+C to stop
-python -m compass.history          # what has been collected so far
-```
-
-**On-time odds** from that history (needs a few days of collection first):
-
-```
-python -m compass "Glenferrie" "Flinders St" --at 08:10 --by 09:00
-python -m compass.odds station "Flinders St" --line Belgrave --at 08:30
-python -m compass.odds backtest    # predict the last day from the days before
+```mermaid
+flowchart LR
+    Q[Your question] --> M[LLM: Groq gpt-oss-120b<br/>Gemini Flash as backup]
+    M -->|tool calls| T[Five read-only tools]
+    T --> D[(Timetable<br/>Metro + V/Line)]
+    T --> L[Live feeds]
+    T --> H[(Delay history)]
+    T --> S[(ABS suburbs)]
+    T -->|facts, numbers written out| M
+    M --> G{Guards:<br/>numbers and claims}
+    G -->|pass| R[Answer + journey card]
+    G -->|fail twice| F[Answer written<br/>from the data]
 ```
 
-**Suburbs** ("I live in Point Cook"): download every Victorian suburb once from the
-Australian Bureau of Statistics (two requests), then it works offline:
+## What makes it different
 
-```
-python -m compass.places download
-python -m compass.places "Point Cook"          # nearest stations
-```
-
-**Chat with Compass** (Phase 3): save a free Groq key (console.groq.com, no card) with
-`python -m compass.setkey groq` and, as a backup, a free Gemini key (Google AI Studio)
-with `python -m compass.setkey gemini`. Then:
-
-```
-python -m compass.agent --check                 # tests each AI key and times it
-python -m compass.agent                         # chat; type quit to stop
-python -m compass.agent --ask "I'm at Deer Park, can I be in Richmond by 8:30?"
-python -m compass.agent --no-ai --ask "deer park to richmond by 8:30"   # no AI
-```
-
-**Evaluation** (Phase 4): 57 questions scored automatically; see
-[evaluation/README.md](evaluation/README.md).
-
-```
-python -m evaluation.run --no-ai     # rule-based baseline
-python -m evaluation.run --limit 15  # with the AI (resumes where it stopped)
-python -m evaluation.report          # results table -> evaluation/results.md
-```
-
-**Web app** (Phase 5): a chat page with journey cards, on your own computer:
-
-```
-python -m compass.web            # then open http://localhost:8000
-```
-
-**Tests:** `python -m unittest discover -s tests` (235 tests, no network or key needed)
-
-## What's built so far
-
-- **Timetable for Metro and V/Line together:** 321 stations, about 54,000 trips and
-  880,000 stop times in a local SQLite database, built in about 4 seconds. The two
-  networks share station IDs, so changing between them at Southern Cross, Footscray
-  or Sunshine just works; their clashing service IDs are kept apart. It handles
-  trains past midnight, public holidays, replacement buses and daylight-saving days.
-- **Station search** that copes with typos, "St" for "Street" and everyday names
-  like "the city", and refuses weak guesses ("airport" finds nothing rather than
-  "Aircraft").
-- **Journeys with up to two changes**, keeping only options no other option beats.
-  Two-change trips (common from V/Line towns and outer suburbs) change first at an
-  interchange, and are only searched when nothing simpler leaves within 30 minutes,
-  so city trips stay fast. Changing between Metro and V/Line allows 5 minutes.
-- **"Same train continues", proven from the data:** in the timetable, Metro trains
-  often change trip number mid-journey (at Town Hall in the Metro Tunnel, and at
-  Flinders Street for trains from Southern Cross towards Richmond). Compass treats them
-  as one train only when both trips share the timetable's block ID (the physical
-  train), and doesn't count staying on as a change. Without this, Deer Park to
-  Richmond looked like a two-change trip and the search offered one train an hour
+- **Grounded numbers, enforced in code.** A guard checks every time, percentage,
+  duration, platform and count in a reply against the tool results ("8:34 am" matches
+  08:34; "8:34 pm" doesn't). Prompts ask the model to behave; the guards make sure.
+- **Checks added where the prompt wasn't enough.** The evaluation caught the model
+  reading "tomorrow at 8:00" as an arrival deadline, even with a rule against it. Compass
+  now checks in code: a deadline needs words that say so ("by", "before", "arrive").
+- **A planner that understands the real network.** Metro trains often change trip
+  number mid-journey (at Flinders Street, and at Town Hall in the Metro Tunnel). Compass
+  links them with the timetable's block IDs, so a ride on one physical train isn't
+  counted as a change. Without this, Deer Park to Richmond looked like one train an hour
   instead of every 15–20 minutes.
-- **Deadlines on busy and long trips:** for "by 9", the search starts 30 minutes
-  before and steps back by the trip's travel time only when nothing makes it, then
-  pages forward, so it always reaches the true latest train (Flinders Street to
-  Richmond: 08:56; Craigieburn to Pakenham: 06:50).
-- **Live data** for both networks from Transport Victoria's GTFS Realtime feeds, each
-  with its own rate limit (if one network's feed is down, the other still works): delays, cancellations and
-  skipped stops, with 30-second caching, rate limiting and a fallback to the last good
-  copy. Disruption text is treated as untrusted input from the start.
-- **Live-to-timetable matching** that survives timetable versions. The live feed often
-  runs on a newer version than the published download (`02-FKN--80-T3-4960` live vs
-  `02-FKN--1-T3-4960` in the file), so trains are matched on line, pattern and train
-  number, then confirmed by checking the scheduled times agree. On a first live run,
-  116 of 119 trains matched this way and none exactly.
-- **Delay collector:** records the live feed's delay for every train at every stop,
-  for both networks, once a minute (2 calls a minute, far under the limit of 24 per
-  feed). Each stop keeps the latest reading with its scheduled time, so the history
-  can be checked against the timetable. Unlinked trains are kept but marked, and
-  cancellations and skipped stops are stored as such, never as huge delays. A failing
-  feed is logged and retried; collection never stops on its own.
-- **On-time odds** worked out from real outcomes only: a stop's delay counts if the
-  feed's last reading came when the train had reached it (297 of 298 on the first
-  night). The model searches from this train at this station down to the whole
-  network at that time of day, uses the first group with at least 20 trips, and
-  shrinks it toward the next broader group so a few lucky trips can't claim "never
-  late". Every group matches the time of day and kind of day (a quiet Sunday night says
-  nothing about a weekday peak), and chances show as "under 1%" or "over 99%", never
-  0% or 100%. Every answer names its group and sample size; with too little history it
-  says so. Times are grouped into five bands and weekday / Saturday / Sunday, with
-  trains before 3 am counted as the previous night's service. A backtest scores it
-  against "the timetable is always right" and the network average (Brier score).
-- **The agent (an LLM with tools):** the model reads the question and writes the reply,
-  but it can only get facts through five read-only tools: `find_station`,
-  `plan_trip` (with live delays, history odds and the chance of making a deadline),
-  `next_departures`, `nearest_stations` and `line_status`. Every number in a tool result is already
-  written out ("08:34", "12 min", "94%") so the model repeats rather than computes.
-- **Any Victorian suburb:** "I live in Point Cook" finds the nearest stations (Williams
-  Landing, Aircraft, Hoppers Crossing) from the ABS centre point of every suburb and
-  locality, with straight-line distances labelled as such. Names shared by two towns
-  (Ascot near Ballarat and near Bendigo) make Compass ask which one. The list is
-  downloaded once, so nothing users type is sent to a lookup service.
-- **A numbers guard:** before a reply is shown, every time, percentage, duration,
-  platform and count in it is checked against that turn's tool results ("8:34 am"
-  matches 08:34; "8:34 pm" doesn't). A reply that fails gets one retry with the bad
-  numbers named; if it fails again, Compass shows the tool results itself.
-- **Prompt-injection defences:** service-alert text (written by someone else) reaches
-  the model only under `untrusted_alert_text`, capped, with a rule never to follow
-  it; tools are read-only with validated, length-limited arguments; unknown tools are
-  refused; at most 4 model calls per question.
-- **Two AI providers with automatic failover:** Groq (gpt-oss-120b) answers first; if
-  it is busy or out of free quota, the same question goes to Gemini Flash (and Compass
-  stays with Gemini for that conversation). Groq came first after testing: replies in
-  about a second, where Gemini's free tier took 5–67 s and was often overloaded.
-  Compass keeps the conversation in one internal shape and converts it for each provider (Gemini's format, or the "chat completions" format
-  with tool-call ids used by Groq and Mistral), so a chat can switch providers mid-way.
-  Mistral is supported too, but since November 2026 its free plan has no API access
-  (requests return HTTP 402), so it isn't in the default order. `--model` pins one model.
-- **Works without the AI:** if both AIs are busy, out of free quota or not set up,
-  simple questions ("X to Y at 8:10 by 9") are answered straight from the data.
-- **Privacy:** only the trip question and train data are sent to the AI. On the free
-  tiers, providers may use prompts to improve their products, so don't type personal
-  details into the chat.
-- **Safe key handling:** keys live only in `.env`; nothing prints, logs or echoes them,
-  and error messages from the server are shown with the key blanked out.
+- **Evaluated, not just demoed.** 57 test questions across trips, deadlines, suburbs,
+  V/Line, departures, follow-ups, out-of-scope requests and prompt injection, with the
+  right answers worked out from the timetable at run time
+  ([evaluation](evaluation/README.md)).
+- **Prompt injection treated as real.** Service-alert text is written by someone else,
+  so it reaches the model only as labelled untrusted data, is never echoed by Compass
+  itself, and tools are read-only with validated arguments.
+- **Works when the AI doesn't.** If Groq is busy or out of free quota, Gemini answers;
+  if neither is available, a rule-based reader answers common questions straight from
+  the timetable, and the page says which one answered.
+- **Built for a public demo on free tiers.** Per-visitor and overall limits, separate
+  conversations, a strict Content-Security-Policy, nothing on the page built from raw
+  HTML, and logs that record no visitor addresses or questions.
+- **Odds from real outcomes.** A collector records each train's delay at every stop.
+  Chances of arriving on time come from matching history (same line, station, time of
+  day and kind of day), name their sample size, and never claim 0% or 100%.
 
-- **The web app:** one page and a small JSON API, standard library only (no web
-  framework). Answers come with journey cards drawn as a strip map of the route in
-  each line's own colour (from the timetable data), showing changes, "stay on"
-  continuations, platforms and which train is the latest that makes a deadline.
-  Each visitor gets their own conversation for 30 minutes. Limits keep a public demo
-  inside the free AI tiers: 12 questions per visitor per 10 minutes, and 2 AI answers
-  a minute overall; past that, the rule-based reader answers from the timetable and
-  says so. Security: a strict Content-Security-Policy (no inline scripts), everything
-  on the page built with `textContent` (an answer can't inject code), a fixed list of
-  served files, a 4 KB request limit, cards built only from listed fields, generic
-  error messages, and logs that record no visitor addresses or questions. Fonts:
-  Atkinson Hyperlegible, made for low-vision readers (SIL Open Font License).
+## See it in action
 
-## Roadmap
-
-| Phase | |
+| On a phone | Departures, in line colours |
 |---|---|
-| 1 | Timetable, station search, journeys, live data ✅ |
-| 2 | Delay history and the chance of arriving on time ✅ (collecting data) |
-| 3 | The agent: an LLM (Groq, Gemini backup) with tools, answers grounded in data (built) |
-| 4 | Evaluation: accuracy, hallucination and prompt-injection tests (built; AI run in progress) |
-| 5 | Web app (runs locally), then deployed live |
+| ![Compass on a phone with example questions](docs/screenshots/web-phone-start.png) | ![Next trains from Southern Cross on a phone](docs/screenshots/web-phone-departures.png) |
 
-## Data
+**Demo flow**
+1. `python -m compass.build path\to\gtfs` builds Metro and V/Line from PTV's free
+   timetable download (about 4 seconds).
+2. `python -m compass.setkey groq` saves a free Groq key from the clipboard to `.env`.
+3. `python -m compass.web`, then open http://localhost:8000 and click an example question.
+4. `python -m compass.agent --no-ai --ask "deer park to richmond by 9"` shows the
+   fallback: the same journey, answered without any AI.
 
-Suburb centres: Australian Bureau of Statistics, ASGS Edition 3 Suburbs and
-Localities (2021), used under CC BY 4.0.
+Every command, including the command-line planner, the delay collector and the
+evaluation, is in the [technical reference](docs/technical.md).
 
+## How answers are checked
 
-Timetable and live data: Transport Victoria, under Creative Commons Attribution 4.0.
+Compass supports people deciding how to travel; it never books or changes anything.
+
+Before a reply is shown:
+
+- **Numbers:** every time, percentage, duration, platform and count must appear in that
+  turn's tool results. "8:34 am" matches 08:34; "8:34 pm" doesn't.
+- **Claims:** "stay on the same train" needs a train the data says continues, and a
+  platform placeholder ("platform ?") is refused.
+- **Intent:** a time is treated as an arrival deadline only if the question says so
+  ("by", "before", "arrive"); otherwise it's when you leave.
+
+A reply that fails gets one retry with the problems named. If it fails again, Compass
+shows the tool results in its own words, and the page always says what answered: the
+AI, the data, or the rule-based reader.
+
+The [evaluation](evaluation/README.md) scores each of its 57 questions on the right
+stations, the right times, grounded numbers, declining out-of-scope requests, resisting
+prompt injection, and never revealing a key.
+
+## Limitations
+
+- **Trains only.** Trams and buses aren't covered yet; Compass says so instead of guessing.
+- **The odds need history.** The collector has run for days, not months, so most
+  chances fall back to broader groups (the whole line, or the network at that time of
+  day), and each answer says which group it used.
+- **Free AI tiers are small.** Groq's free plan allows 100 requests a day per model, so
+  the evaluation runs over two days and a busy demo falls back to Gemini, then to rules.
+- **The evaluation is mine.** The 57 questions and their scoring were written for this
+  project; they show the method works, not how it would do on everyone's questions.
+- **Guards check numbers and two kinds of claim, not every word.** In one test the model
+  picked the right train but left out its arrival time; that's scored as a failure.
+- **Suburb distances are straight lines** from the ABS centre of each suburb, labelled as such.
+- **The timetable is a download.** It must be rebuilt when PTV publishes a new one; live
+  trains on newer versions are matched by line, pattern and train number (116 of 119 on
+  a first live run).
+
+## Contributing
+
+Suggestions are welcome as issues or pull requests from a fork. Every change must pass
+the automated tests and security scans and be approved by the maintainer before it is
+merged. Please report security issues privately (see [SECURITY.md](SECURITY.md)).
+
+Data: Transport Victoria timetable and live feeds, and ABS suburbs, both under CC BY 4.0.
+Compass is a personal project, not affiliated with PTV, Metro Trains or V/Line.
