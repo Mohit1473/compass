@@ -29,9 +29,3 @@ server (the collector runs on a PC), so on-time odds say there isn't enough hist
 The free AI tiers are shared by every visitor: each person may ask 12 questions per
 10 minutes, the AI answers at most 2 questions a minute overall, and past that the
 rule-based reader answers straight from the timetable.
-
-## Hugging Face Spaces (needs PRO)
-
-Since 2026, Docker Spaces need a paid Hugging Face plan; only static Spaces are free.
-With PRO, upload the two files in [`deploy/huggingface/`](../deploy/huggingface/) to a new
-Docker Space and add the same three secrets under **Settings → Variables and secrets**.
