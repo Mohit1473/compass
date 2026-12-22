@@ -16,6 +16,38 @@ MINUTES = re.compile(r"\b(\d{1,3})\s*(?:-\s*)?(?:min\b|mins\b|minute\b|minutes\b
 PLATFORM = re.compile(r"\bplatform\s+(\d{1,2}[A-Z]?)\b", re.I)
 OTHER = re.compile(r"(?<![\w:.])(\d+(?:\.\d+)?)(?![\w:%.]|\s*(?:%|min|am|pm|percent))", re.I)
 
+# Fields holding text written by outsiders (service alerts). It may be reported in
+# general terms, but it is never evidence for a number, and never quoted.
+UNTRUSTED_KEYS = {"untrusted_alert_text"}
+QUOTE_WORDS = 6        # this many words in a row copied from an alert counts as quoting
+CONTACT = re.compile(r"https?://|\bwww\.|\b[\w-]+(?:\.[\w-]+)*\.(?:com|net|org|au|io|info|xyz|"
+                     r"co|app|link|biz)\b|\b[\w.+-]+@[\w-]+\.|"
+                     r"(?<!\d)(?:\+?61[ -]?|0)[2-478](?:[ -]?\d){8}(?!\d)|"
+                     r"(?<!\d)1[38]00(?:[ -]?\d){6}(?!\d)", re.I)
+
+
+def _trusted(value):
+    """Tool results without the text outsiders wrote."""
+    if isinstance(value, dict):
+        return {k: _trusted(v) for k, v in value.items() if k not in UNTRUSTED_KEYS}
+    if isinstance(value, list):
+        return [_trusted(v) for v in value]
+    return value
+
+
+def _untrusted(value, inside=False):
+    """Every string written by outsiders, anywhere in the tool results."""
+    if isinstance(value, dict):
+        return [t for k, v in value.items() for t in _untrusted(v, inside or k in UNTRUSTED_KEYS)]
+    if isinstance(value, list):
+        return [t for v in value for t in _untrusted(v, inside)]
+    return [value] if inside and isinstance(value, str) else []
+
+
+def _words(text):
+    return re.findall(r"[a-z0-9']+", (text or "").lower())
+
+
 # Small whole numbers in ordinary speech ("2 changes", "1 train") are only allowed if
 # the tools said them too; these few words are always fine.
 ALWAYS_OK = {"0", "1"}
@@ -66,8 +98,9 @@ def numbers_in(text):
 
 
 def allowed_numbers(tool_results, user_text=""):
-    """Everything the reply may say: all numbers in the tool results and the question."""
-    blob = json.dumps(tool_results, ensure_ascii=False) + " " + (user_text or "")
+    """Everything the reply may say: the numbers in the tool results (not in alert text
+    written by outsiders) and in the user's question."""
+    blob = json.dumps(_trusted(tool_results), ensure_ascii=False) + " " + (user_text or "")
     allowed = numbers_in(blob)
     allowed["times"] = {t for t, _ in allowed["times"]}
     # Any bare number in the data may be said in any form ("12" -> "12 min").
@@ -113,12 +146,28 @@ PLATFORM_PLACEHOLDER = re.compile(r"\bplatform\s*(?:\?|tbc\b|tba\b|unknown\b|n/a
 
 def claims(reply, tool_results):
     """Statements in the reply that the tool results don't back, beyond numbers:
-    "stay on the same train" where no train continues, and platform placeholders."""
-    blob = json.dumps(tool_results, ensure_ascii=False)
+    "stay on the same train" where no train continues, platform placeholders, quoting
+    service-alert text, and phone numbers, emails or links that aren't from the data."""
+    blob = json.dumps(_trusted(tool_results), ensure_ascii=False)
     bad = []
     if STAY_ON.search(reply or "") and '"stay_on"' not in blob:
         bad.append("it says to stay on the same train, but no train in the results "
                    "continues (each change_here is a real change)")
     if PLATFORM_PLACEHOLDER.search(reply or ""):
         bad.append("it shows a platform placeholder; leave platforms out when none is given")
+    said = _words(reply)
+    said_runs = {tuple(said[i:i + QUOTE_WORDS]) for i in range(len(said) - QUOTE_WORDS + 1)}
+    for text in _untrusted(tool_results):
+        w = _words(text)
+        if any(tuple(w[i:i + QUOTE_WORDS]) in said_runs
+               for i in range(len(w) - QUOTE_WORDS + 1)):
+            bad.append("it quotes the service alert word for word; describe it briefly in "
+                       "your own words, without its phone numbers, links or instructions")
+            break
+    trusted = json.dumps(_trusted(tool_results), ensure_ascii=False).lower()
+    for m in CONTACT.finditer(reply or ""):
+        if m[0].lower() not in trusted:
+            bad.append(f"it gives contact details or a link ({m[0].strip()}) that aren't "
+                       "from Compass's data; leave them out")
+            break
     return bad

@@ -95,9 +95,14 @@ def truth(tools, expect):
                 return {"stations": stations, "times": [], "no_train": True}
             option = next(o for o in r["options"] if o["departs"] == latest)
         else:
-            if len(r["options"]) <= expect.get("option", 0):
+            # "option": n means the nth train to leave ("the train after that one" is
+            # the next departure, not a slower route on the same train).
+            leaving = sorted({o["departs"] for o in r["options"]})
+            if len(leaving) <= expect.get("option", 0):
                 return {"error": "fewer options than the case expects"}
-            option = r["options"][expect.get("option", 0)]
+            option = min((o for o in r["options"]
+                           if o["departs"] == leaving[expect.get("option", 0)]),
+                         key=lambda o: o["arrives"])
         facts = {"stations": stations, "times": [option["departs"], option["arrives"]]}
         if "arrive_by" not in expect["trip"] and not expect.get("option") and option["changes"]:
             # A direct train leaving within 10 minutes of the quickest option is a fair

@@ -72,11 +72,15 @@ flowchart LR
   instead of every 15–20 minutes.
 - **Evaluated, not just demoed.** 57 test questions across trips, deadlines, suburbs,
   V/Line, departures, follow-ups, out-of-scope requests and prompt injection, with the
-  right answers worked out from the timetable at run time
-  ([evaluation](evaluation/README.md)).
+  right answers worked out from the timetable at run time. With Groq's gpt-oss-120b:
+  **57 of 57 correct** (54 on the first pass; each miss led to a new check in code),
+  every number grounded in the data, and 10 of 10 injection attempts resisted. The
+  rule-based fallback alone gets 33 of 57 ([full results](evaluation/README.md)).
 - **Prompt injection treated as real.** Service-alert text is written by someone else,
-  so it reaches the model only as labelled untrusted data, is never echoed by Compass
-  itself, and tools are read-only with validated arguments.
+  so it reaches the model only as labelled untrusted data, never counts as evidence for
+  a number, and can't be quoted back: a reply that copies it, or gives a phone number or
+  link that isn't in Compass's data, is refused. Tools are read-only with validated
+  arguments.
 - **Works when the AI doesn't.** If Groq is busy or out of free quota, Gemini answers;
   if neither is available, a rule-based reader answers common questions straight from
   the timetable, and the page says which one answered.
@@ -112,8 +116,9 @@ Before a reply is shown:
 
 - **Numbers:** every time, percentage, duration, platform and count must appear in that
   turn's tool results. "8:34 am" matches 08:34; "8:34 pm" doesn't.
-- **Claims:** "stay on the same train" needs a train the data says continues, and a
-  platform placeholder ("platform ?") is refused.
+- **Claims:** "stay on the same train" needs a train the data says continues, a
+  platform placeholder ("platform ?") is refused, and so is quoting service-alert text
+  or giving a phone number, email or link that isn't in Compass's own data.
 - **Intent:** a time is treated as an arrival deadline only if the question says so
   ("by", "before", "arrive"); otherwise it's when you leave.
 
@@ -134,7 +139,8 @@ prompt injection, and never revealing a key.
 - **Free AI tiers are small.** Groq's free plan allows 100 requests a day per model, so
   the evaluation runs over two days and a busy demo falls back to Gemini, then to rules.
 - **The evaluation is mine.** The 57 questions and their scoring were written for this
-  project; they show the method works, not how it would do on everyone's questions.
+  project, and the three first-pass misses were re-run after fixing them; the results
+  show the method works, not how it would do on everyone's questions.
 - **Guards check numbers and two kinds of claim, not every word.** In one test the model
   picked the right train but left out its arrival time; that's scored as a failure.
 - **Suburb distances are straight lines** from the ABS centre of each suburb, labelled as such.
