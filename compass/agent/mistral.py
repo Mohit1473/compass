@@ -112,6 +112,9 @@ def to_parts(message):
     return parts
 
 
+LONG_WAIT_SECONDS = 30      # a rate-limit wait longer than this isn't worth retrying
+
+
 def _seconds_text(value):
     """'7266' -> '2 h 1 min'; anything unexpected is shown as given."""
     try:
@@ -212,8 +215,14 @@ class ChatCompletions:
             hint = f"try again in about {_seconds_text(wait)}" if wait else "try again later"
             day = "per day" in (detail or "").lower() or "tpd" in (detail or "").lower() \
                 or "rpd" in (detail or "").lower()
+            try:
+                long_wait = float(wait) > LONG_WAIT_SECONDS
+            except (TypeError, ValueError):
+                long_wait = False
+            # A daily limit, or a wait longer than our pauses, won't pass by retrying:
+            # move on to the next provider at once rather than keep the visitor waiting.
             return LLMError(f"{self.name}'s free {'daily ' if day else ''}limit is used up "
-                            f"for now; {hint}", busy=True)
+                            f"for now; {hint}", busy=True, move_on=day or long_wait)
         if code in (500, 502, 503, 504):
             return LLMError(f"{self.name} is overloaded right now", busy=True)
         if code in (401, 403):
@@ -268,7 +277,7 @@ class ChatCompletions:
                         return self._complete(body)
                     except LLMError as again:
                         e = again
-                if not e.busy or attempt == self.RETRIES:
+                if not e.busy or e.move_on or attempt == self.RETRIES:
                     raise e
                 self.retried += 1
                 self._sleep(self.RETRY_PAUSES[min(attempt, len(self.RETRY_PAUSES) - 1)])

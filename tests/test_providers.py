@@ -226,6 +226,34 @@ class TestGroq(unittest.TestCase):
         self.assertIn("2 h 1 min", str(ctx.exception))
         self.assertTrue(ctx.exception.busy)
 
+    def test_used_up_moves_on_without_waiting(self):
+        calls, naps = [], []
+        def used_up(*args, **kwargs):
+            calls.append(1)
+            raise urllib.error.HTTPError(
+                "u", 429, "Too Many Requests", {"retry-after": "840"},
+                io.BytesIO(b'{"error": {"message": "Rate limit reached on requests per day '
+                           b'(RPD)"}}'))
+        with mock.patch("urllib.request.urlopen", side_effect=used_up):
+            with self.assertRaises(LLMError) as ctx:
+                Groq("K", sleep=naps.append).generate("s", [], [])
+        self.assertEqual((len(calls), naps), (1, []))     # no 10 s + 30 s of retries
+        self.assertTrue(ctx.exception.move_on)
+
+    def test_a_short_wait_is_still_retried(self):
+        calls, naps = [], []
+        def brief(*args, **kwargs):
+            calls.append(1)
+            if len(calls) == 1:
+                raise urllib.error.HTTPError(
+                    "u", 429, "Too Many Requests", {"retry-after": "4"},
+                    io.BytesIO(b'{"error": {"message": "Rate limit reached on tokens per '
+                               b'minute (TPM)"}}'))
+            return io.BytesIO(b'{"choices": [{"message": {"content": "ok"}}]}')
+        with mock.patch("urllib.request.urlopen", side_effect=brief):
+            Groq("K", sleep=naps.append).generate("s", [], [])
+        self.assertEqual((len(calls), naps), (2, [Groq.RETRY_PAUSES[0]]))
+
     def test_names(self):
         self.assertTrue(is_groq("openai/gpt-oss-120b"))
         self.assertTrue(is_groq("qwen/qwen3.8-27b"))
