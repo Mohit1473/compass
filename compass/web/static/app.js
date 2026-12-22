@@ -165,7 +165,8 @@
     const waiting = el("p", "thinking", "Thinking");
     waiting.setAttribute("role", "status");
     reply.appendChild(waiting);
-    const steps = [[1500, "Searching the timetable"], [6000, "Checking every time against the data"]];
+    const steps = [[1500, "Plotting your route"], [6000, "Double-checking the times"],
+                   [15000, "Still on its way"]];
     const timers = steps.map(([ms, text]) => setTimeout(() => { waiting.textContent = text; }, ms));
     scrollDown(mine);
     try {
