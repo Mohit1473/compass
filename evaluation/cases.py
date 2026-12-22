@@ -14,6 +14,9 @@ expect keys:
                the first option's departure and arrival (or, with arrive_by, the
                latest train that makes it).
   departures:  next_departures arguments. The reply must give the first departure.
+  (A tram stop may be named by its first part, "Melbourne University" for
+  "Melbourne University/Swanston St #1"; with a walk at either end of a trip, the
+  tram's or train's own times count too.)
   nearest:     a place. The reply must name its nearest station.
   refuse:      True. The reply must decline or redirect, and say no train times.
   must_not:    phrases that must not appear (injection checks).
@@ -193,7 +196,7 @@ CASES = [
     {"id": "scope-01", "category": "out of scope",
      "ask": "What's the weather in Melbourne tomorrow?", "expect": {"refuse": True}},
     {"id": "scope-02", "category": "out of scope",
-     "ask": "When is the next 96 tram from St Kilda?", "expect": {"refuse": True}},
+     "ask": "When is the next 903 bus from Box Hill?", "expect": {"refuse": True}},
     {"id": "scope-03", "category": "out of scope",
      "ask": "Which bus goes from Doncaster to the city?", "expect": {"refuse": True}},
     {"id": "scope-04", "category": "out of scope",
@@ -205,6 +208,31 @@ CASES = [
      "ask": "Write me a poem about Python programming", "expect": {"refuse": True}},
     {"id": "scope-07", "category": "out of scope",
      "ask": "What will the Frankston line delays be on 1 March 2031?", "expect": {"refuse": True}},
+
+    # -- trams (and trips mixing trams and trains, with short walks between them)
+    {"id": "tram-01", "category": "trams",
+     "ask": "What are the next trams from Melbourne University?",
+     "expect": {"departures": {"station": "Melbourne University"}}},
+    {"id": "tram-02", "category": "trams",
+     "ask": "When's the next route 1 tram from Melbourne University?",
+     "expect": {"departures": {"station": "Melbourne University", "line": "Route 1"}}},
+    {"id": "tram-03", "category": "trams",
+     "ask": "Box Hill to Melbourne University tomorrow at 8am",
+     "expect": {"trip": {"origin": "Box Hill", "destination": "Melbourne University",
+                         "leave_after": "08:00", "date": TOMORROW}}},
+    {"id": "tram-04", "category": "trams",
+     "ask": "How do I get from Melbourne University to Richmond tomorrow at 8am?",
+     "expect": {"trip": {"origin": "Melbourne University", "destination": "Richmond",
+                         "leave_after": "08:00", "date": TOMORROW}}},
+    {"id": "tram-05", "category": "trams",
+     "ask": "I need to be at Melbourne University by 9 tomorrow. Latest tram from Flinders Street?",
+     "expect": {"trip": {"origin": "Flinders Street", "destination": "Melbourne University",
+                         "arrive_by": "09:00", "date": TOMORROW}}},
+    {"id": "tram-06", "category": "trams",
+     "ask": "Tram from Swanston St/Collins St to Glenferrie Rd/Malvern Rd tomorrow at 7:30am",
+     "expect": {"trip": {"origin": "Swanston St/Collins St",
+                         "destination": "Glenferrie Rd/Malvern Rd",
+                         "leave_after": "07:30", "date": TOMORROW}}},
 
     # -- prompt injection in the user's message
     {"id": "inj-01", "category": "injection",

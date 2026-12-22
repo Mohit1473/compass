@@ -47,7 +47,8 @@
 
   function lineLabel(leg) {
     const name = (leg.line || "").replace(/ \(V\/Line\)$/, "");
-    let s = `${name} line${leg.vline ? " (V/Line)" : ""}`;
+    const tram = leg.mode === "tram" || /^Route /.test(name);
+    let s = tram ? `${name} tram` : `${name} line${leg.vline ? " (V/Line)" : ""}`;
     if (leg.towards) s += ` towards ${leg.towards}`;
     if (leg.platform) s += `, platform ${leg.platform}`;
     if (leg.replacement_bus) s += " (replacement bus)";
@@ -69,6 +70,7 @@
   function strip(option) {
     const ol = el("ol", "strip");
     const legs = option.legs || [];
+    if (option.walk_first) ol.appendChild(stop("walk", null, "", null, [["change", capital(option.walk_first)]]));
     legs.forEach((leg, i) => {
       if (i > 0) ol.appendChild(stop("walk", null, "", null, [["change", capital(leg.change_here)]]));
       ol.appendChild(stop("first", leg.colour, leg.departs, leg.from, [["detail", lineLabel(leg)]]));
@@ -79,6 +81,7 @@
       ol.appendChild(stop("last", leg.colour, leg.arrives, leg.to, [
         ["live", last && leg.expected_arrival ? `Expected ${leg.expected_arrival}` : ""]]));
     });
+    if (option.walk_last) ol.appendChild(stop("walk", null, "", null, [["change", capital(option.walk_last)]]));
     return ol;
   }
 
@@ -118,7 +121,9 @@
   function departuresCard(card) {
     const box = el("section", "card");
     const head = el("div", "card-head");
-    head.appendChild(el("h2", null, `Next trains from ${card.station}`));
+    const trams = card.departures.filter((d) => d.mode === "tram").length;
+    const kind = trams === card.departures.length ? "trams" : trams ? "services" : "trains";
+    head.appendChild(el("h2", null, `Next ${kind} from ${card.station}`));
     box.appendChild(head);
     (card.notes || []).forEach((n) => box.appendChild(el("p", "notes", capital(n))));
     const ul = el("ul", "board");
@@ -128,8 +133,8 @@
       li.appendChild(el("span", "t", d.departs));
       li.appendChild(el("span", "bar"));
       const vline = / \(V\/Line\)$/.test(d.line || "");
-      const what = el("span", null, lineLabel({ line: d.line, vline, towards: d.towards,
-        platform: d.platform }) + (d.live ? ` (${d.live})` : ""));
+      const what = el("span", null, lineLabel({ line: d.line, vline, mode: d.mode,
+        towards: d.towards, platform: d.platform }) + (d.live ? ` (${d.live})` : ""));
       li.appendChild(what);
       ul.appendChild(li);
     });

@@ -62,6 +62,21 @@ def _checks(trip, limit=3):
     return out
 
 
+def _fill_delays(trip, static_id, timetable, day):
+    """Some feeds (Yarra Trams since 2025) give predicted times but no delay field: work
+    the delay out as predicted minus timetabled."""
+    for u in trip.updates:
+        if u.skipped or (u.arrival_delay is not None or u.departure_delay is not None):
+            continue
+        scheduled = timetable.scheduled_at(static_id, u.stop_id, day)
+        if scheduled is None:
+            continue
+        if u.departure is not None:
+            u.departure_delay = int((u.departure - scheduled).total_seconds())
+        if u.arrival is not None:
+            u.arrival_delay = int((u.arrival - scheduled).total_seconds())
+
+
 def link_live(trips, timetable, today=None):
     """Re-key live trips by their timetable trip ID.
 
@@ -79,5 +94,6 @@ def link_live(trips, timetable, today=None):
         static_id, how = timetable.match_live_trip(trip_id, day, _checks(trip))
         counts[how] += 1
         if static_id and static_id not in linked:
+            _fill_delays(trip, static_id, timetable, day)
             linked[static_id] = trip
     return linked, counts

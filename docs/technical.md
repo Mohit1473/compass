@@ -15,7 +15,8 @@ pip install -r requirements.txt
 
 **Build the timetable** from the public GTFS download (the PTV GTFS zip from
 data.vic.gov.au, unzipped). Point it at the download folder and it builds Metro
-(folder `2`) and V/Line (folder `1`) together:
+(folder `2`), V/Line (folder `1`) and trams (folder `3`) together, leaving out days
+already past and anything more than six weeks ahead (rebuild weekly):
 
 ```
 python -m compass.build path\to\gtfs
@@ -74,7 +75,7 @@ python -m compass.agent --ask "I'm at Deer Park, can I be in Richmond by 8:30?"
 python -m compass.agent --no-ai --ask "deer park to richmond by 8:30"   # no AI
 ```
 
-**Evaluation** (Phase 4): 57 questions scored automatically; see
+**Evaluation** (Phase 4, trams added later): 63 questions scored automatically; see
 [evaluation/README.md](evaluation/README.md).
 
 ```
@@ -186,11 +187,48 @@ python -m compass.web            # then open http://localhost:8000
   Each visitor gets their own conversation for 30 minutes. Limits keep a public demo
   inside the free AI tiers: 12 questions per visitor per 10 minutes, and 2 AI answers
   a minute overall; past that, the rule-based reader answers from the timetable and
-  the API reports which one answered. Security: a strict Content-Security-Policy (no inline scripts), everything
-  on the page built with `textContent` (an answer can't inject code), a fixed list of
+  the API reports which one answered. Security: a strict Content-Security-Policy (no
+  inline scripts), everything on the page built with `textContent` (an answer can't
+  inject code), a fixed list of
   served files, a 4 KB request limit, cards built only from listed fields, generic
   error messages, and logs that record no visitor addresses or questions. Fonts:
   Atkinson Hyperlegible, made for low-vision readers (SIL Open Font License).
+
+- **Trams.** PTV's tram feed (folder `3`) has no parent stations, so the two stops
+  across the road from each other, which share a name ("Glenferrie Rd/Wattletree Rd
+  #45"), become one place: about 1,600 stops become about 990 places. Newer releases
+  give city stops a parent named number-first ("11-Collins St/Swanston St"); the build
+  rewrites it the way the stops are named ("Collins St/Swanston St #11"), so both
+  styles give the same names. Routes are named "Route 96".
+  The feed repeats every trip for every day (157,000 trips, 7.2 million stop times), so
+  the build fingerprints each day's trips while streaming the file and stores each
+  distinct day once (in one release, 35 days became 15), with `service_alias` and `trip_alias` tables
+  mapping the repeats (and the live feed's daily trip IDs) to the stored copy; with
+  `since`, days already past are skipped, and with `until`, days more than six weeks
+  ahead (`KEEP_DAYS` in build.py; newer releases run three months ahead). Trains benefit
+  too. Result: 200 to 500 MB for everything, depending on how many distinct days the
+  release has (Christmas and New Year each have their own), built in under a minute
+  with a peak of 160 MB of memory.
+- **Walking links.** Places within 250 m of each other (a tram stop and a station, or
+  two corners of one intersection) get a walk: straight line × 1.3 for real streets, at
+  1.2 m/s, plus a minute. About 1,800 links. A change can include a walk (the change time
+  allows for it, and a walk is never "stay on the same train"), and a trip that starts
+  or ends by tram can begin or end with a walk to the nearest two stops. Interchanges
+  ("hubs") stay train stations, so busy city tram stops don't slow every search.
+- **Finding tram stops.** Street names match in any order ("Swanston St/Collins St"
+  finds "Collins St/Swanston St #11"), streets typed in PTV's order win between two
+  stops at one corner, train stations still win their own names, and a suburb's name
+  inside a street's ("St Kilda" in "St Kilda Rd") goes to the suburb instead, which
+  uses its nearest station, or its nearest tram stop when that is within 800 m and the
+  station is more than 1.5 km away.
+- **Live trams.** Yarra Trams' trip updates have no delay field (since 2025), so delays
+  are worked out as predicted minus timetabled time, after mapping the live trip to its
+  stored copy. The tram feeds refresh every 60 seconds and share the 24-calls-a-minute
+  limit; the collector polls them once a minute with the trains.
+- **Speed.** Onward rides from each change point are fetched once per search instead of
+  once per departure, and deadline searches jump ahead by the quickest trip found.
+  Ten mixed questions take about 6 seconds in total on a laptop (the slowest about 2 s),
+  with the web app under 60 MB of memory.
 
 ## Built with
 

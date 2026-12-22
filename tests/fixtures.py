@@ -157,3 +157,55 @@ def build_vline_zip(path):
                            ("calendar_dates.txt", calendar_dates)]:
             z.writestr(name, _csv(rows))
     return path
+
+
+def build_tram_zip(path, parents=False):
+    """A tiny tram feed in PTV's tram style: no parent stations (each side of the road
+    is its own stop, sharing a name), no block IDs, and one service per day with every
+    trip repeated, as Yarra Trams publishes it.
+
+    Route 1: Uni/Main St #5 -- Main St/Side St #3 -- Central Station/Main St #1, the
+    last a short walk from Central railway station. Monday 21 and Tuesday 22 December
+    run identical trips (stored once); Monday 14 is in the past for since=15 December;
+    Wednesday 23 runs a minute later, so it is kept separately.
+
+    With parents=True, Uni/Main St #5 has a parent stop named number-first, as PTV's
+    newer feeds do for city stops: "5-Uni/Main St".
+    """
+    stops = [["stop_id", "stop_name", "stop_lat", "stop_lon", "location_type", "parent_station"],
+             ["T5a", "Uni/Main St #5", -37.85, 144.95, "", ""],
+             ["T5b", "Uni/Main St #5", -37.8501, 144.9501, "", ""],
+             ["T3a", "Main St/Side St #3", -37.835, 144.935, "", ""],
+             ["T3b", "Main St/Side St #3", -37.8351, 144.9351, "", ""],
+             ["T1a", "Central Station/Main St #1", -37.8205, 144.9205, "", ""],
+             ["T1b", "Central Station/Main St #1", -37.8206, 144.9206, "", ""]]
+    if parents:
+        stops.append(["P5", "5-Uni/Main St", -37.85005, 144.95005, "1", ""])
+        for row in stops[1:3]:
+            row[5] = "P5"
+    routes = [["route_id", "agency_id", "route_short_name", "route_long_name", "route_type",
+               "route_color", "route_text_color"],
+              ["aus:vic:vic-03-1:", "", "1", "Uni - Central", "0", "B5BD00", "000000"]]
+    calendar = [["service_id", "monday", "tuesday", "wednesday", "thursday", "friday",
+                 "saturday", "sunday", "start_date", "end_date"]]
+    calendar_dates = [["service_id", "date", "exception_type"]]
+    trips = [["route_id", "service_id", "trip_id", "shape_id", "trip_headsign", "direction_id",
+              "block_id"]]
+    times = [["trip_id", "arrival_time", "departure_time", "stop_id", "stop_sequence"]]
+    for service, day, start in (("D3", "20261214", 0), ("D1", "20261221", 0),
+                                ("D2", "20261222", 0), ("D4", "20261223", 1)):
+        calendar.append([service, "0", "0", "0", "0", "0", "0", "0", day, day])
+        calendar_dates.append([service, day, "1"])
+        for n, (h, m) in enumerate(((8, 0), (8, 20))):
+            trip_id = f"03-1--1-{service}-{n}"
+            trips.append(["aus:vic:vic-03-1:", service, trip_id, "", "Central", "0", ""])
+            for seq, (stop, add) in enumerate((("T5a", 0), ("T3a", 5), ("T1a", 10)), 1):
+                t = h * 60 + m + start + add
+                times.append([trip_id, f"{t // 60:02d}:{t % 60:02d}:00",
+                              f"{t // 60:02d}:{t % 60:02d}:00", stop, seq])
+    with zipfile.ZipFile(path, "w") as z:
+        for name, rows in [("stops.txt", stops), ("routes.txt", routes), ("trips.txt", trips),
+                           ("stop_times.txt", times), ("calendar.txt", calendar),
+                           ("calendar_dates.txt", calendar_dates)]:
+            z.writestr(name, _csv(rows))
+    return path

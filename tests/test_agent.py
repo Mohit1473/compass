@@ -155,7 +155,8 @@ class TestTools(unittest.TestCase):
         self.assertIn("no written alerts", r["alerts_note"])
 
     def test_unknown_line(self):
-        self.assertIn("no train line called", tools().call("line_status", {"line": "96"})["error"])
+        self.assertIn("no train line or tram route called",
+                      tools().call("line_status", {"line": "96"})["error"])
 
 
 class TestGuard(unittest.TestCase):
@@ -499,6 +500,16 @@ class TestOfflineReader(unittest.TestCase):
                                       "Latest train from Glenferrie?", NOW),
                          ("plan_trip", {"origin": "glenferrie", "destination": "flinders street",
                                         "arrive_by": "09:00", "date": "2026-12-22"}))
+        self.assertEqual(parse_simple("When's the next route 1 tram from Melbourne University?"),
+                         ("next_departures", {"station": "melbourne university",
+                                              "line": "Route 1"}))
+        self.assertEqual(parse_simple("Tram from Swanston St/Collins St to Glenferrie Rd at 7:30am"),
+                         ("plan_trip", {"origin": "swanston st/collins st",
+                                        "destination": "glenferrie rd", "leave_after": "07:30"}))
+        self.assertEqual(parse_simple("Glenferrie Rd/Wattletree Rd #45 to Richmond at 8am"),
+                         ("plan_trip", {"origin": "glenferrie rd/wattletree rd #45",
+                                        "destination": "richmond", "leave_after": "08:00"}))
+        self.assertIsNone(parse_simple("Bendigo to Southern Cross tomorrow afternoon around 1"))
         self.assertEqual(parse_simple("Next Geelong line train from Southern Cross?"),
                          ("next_departures", {"station": "southern cross", "line": "geelong"}))
         self.assertEqual(parse_simple("I live in Point Cook, can I get to Flinders Street by 9?"),

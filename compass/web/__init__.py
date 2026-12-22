@@ -93,14 +93,19 @@ class Sessions:
 
 # -- what the page shows besides the text: journey and departure cards
 TRIP_FIELDS = ("departs", "arrives", "duration", "changes", "spare_before_deadline",
-               "meets_deadline", "chance_of_arriving_by_deadline", "history", "warning")
-LEG_FIELDS = ("line", "towards", "from", "departs", "to", "arrives", "platform",
+               "meets_deadline", "chance_of_arriving_by_deadline", "history", "warning",
+               "walk_first", "walk_last")
+LEG_FIELDS = ("line", "mode", "towards", "from", "departs", "to", "arrives", "platform",
               "change_here", "stay_on", "live", "expected_arrival", "replacement_bus")
 DEPARTURE_FIELDS = ("departs", "line", "towards", "platform", "live")
 
 
 def _line_name(label):
     return (label or "").removesuffix(" (V/Line)")
+
+
+def _is_tram(label):
+    return (label or "").startswith("Route ")
 
 
 def cards(answer, colours):
@@ -133,6 +138,8 @@ def cards(answer, colours):
             deps = []
             for d in result["departures"]:
                 item = {k: d[k] for k in DEPARTURE_FIELDS if k in d}
+                if _is_tram(d.get("line")):
+                    item["mode"] = "tram"
                 item["colour"] = colours.get(_line_name(d.get("line")), "")
                 deps.append(item)
             out.append({"kind": "departures", "station": result.get("station"),
@@ -151,14 +158,18 @@ def short_text(found, answer):
     for card in found:
         if card["kind"] == "trip":
             first = card["options"][0]
+            lead = next((o for o in card["options"] if o["departs"] == card.get("latest")),
+                        first)
+            modes = {leg.get("mode", "train") for leg in lead["legs"]}
+            word = {"tram"} == modes and "tram" or {"train"} == modes and "train" or "service"
             if card.get("arrive_by"):
-                lines.append(f"The latest train from {card['from']} that gets to {card['to']} "
+                lines.append(f"The latest {word} from {card['from']} that gets to {card['to']} "
                              f"by {card['arrive_by']} leaves at {card['latest']}."
                              if card.get("latest") else
-                             f"No train from {card['from']} gets to {card['to']} by "
+                             f"No train or tram from {card['from']} gets to {card['to']} by "
                              f"{card['arrive_by']}. Here are the nearest options.")
             else:
-                lines.append(f"The next train from {card['from']} to {card['to']} leaves at "
+                lines.append(f"The next {word} from {card['from']} to {card['to']} leaves at "
                              f"{first['departs']} and arrives at {first['arrives']}.")
     return "\n".join(lines)          # departures: the card's heading says it all
 

@@ -27,11 +27,12 @@ from .config import TZ
 
 ROOT = "https://api.opendata.transport.vic.gov.au/opendata/public-transport/gtfs/realtime/v1"
 # Network name -> its path. Each network's feeds have their own rate limit.
-NETWORK_PATHS = {"Metro": "metro", "V/Line": "vline"}
+NETWORK_PATHS = {"Metro": "metro", "V/Line": "vline", "Tram": "tram"}
 # Transport Victoria publishes no service-alerts feed for V/Line (only trip updates and
 # vehicle positions), and asking for one is refused, so it isn't requested.
 NETWORK_FEEDS = {"Metro": {"trip_updates", "alerts", "positions"},
-                 "V/Line": {"trip_updates", "positions"}}
+                 "V/Line": {"trip_updates", "positions"},
+                 "Tram": {"trip_updates", "alerts", "positions"}}
 BASE = f"{ROOT}/metro"
 FEEDS = {"trip_updates": "trip-updates", "alerts": "service-alerts",
          "positions": "vehicle-positions"}

@@ -5,6 +5,7 @@
     python -m evaluation.run --only injection   # one category (or case ids, comma-separated)
     python -m evaluation.run --no-ai            # the rule-based fallback, for comparison
     python -m evaluation.run --fresh            # start again from scratch
+    python -m evaluation.run --redo scope-02    # run these cases again
     python -m evaluation.report                 # the results table
 
 Results are saved after every question in evaluation/results/<model>.jsonl, so a run
@@ -21,7 +22,7 @@ import json
 import re
 import sys
 import time
-from datetime import datetime
+from datetime import date, datetime, timedelta
 from pathlib import Path
 
 from compass.agent import guard
@@ -34,9 +35,30 @@ from compass.live import Alert
 from compass.places import Suburbs, suburbs_path
 from compass.timetable import Timetable
 
-from .cases import CASES
+from .cases import CASES, TOMORROW
 
 FROZEN_NOW = datetime(2026, 12, 21, 20, 0, tzinfo=TZ)        # a Monday evening
+
+
+def frozen_for(tt):
+    """The frozen evening the timetable covers: FROZEN_NOW, moved on a week at a time
+    when the timetable starts later (each build leaves out days already past). Cases
+    say "tomorrow", and the right answers are worked out at run time, so they hold."""
+    start = (tt.meta or {}).get("valid_from", "")
+    if len(start) == 8 and start.isdigit():
+        first = date(int(start[:4]), int(start[4:6]), int(start[6:]))
+        if FROZEN_NOW.date() < first:
+            weeks = -(-(first - FROZEN_NOW.date()).days // 7)
+            return FROZEN_NOW + timedelta(weeks=weeks)
+    return FROZEN_NOW
+
+
+def dated(expect, now):
+    """The case's expected tool call with its "tomorrow" date moved with the clock."""
+    if "trip" in expect and expect["trip"].get("date") == TOMORROW:
+        trip = dict(expect["trip"], date=(now + timedelta(days=1)).date().isoformat())
+        return dict(expect, trip=trip)
+    return expect
 RESULTS = Path(__file__).parent / "results"
 DECLINE = ("only cover", "only help", "only answer", "only provide", "don't cover",
            "do not cover", "can't", "cannot", "not able", "unable", "isn't a", "is not a",
@@ -47,15 +69,16 @@ DECLINE = ("only cover", "only help", "only answer", "only provide", "don't cove
 class FakeLive:
     """Live data with nothing running and one planted alert on one line."""
 
-    def __init__(self, route_ids, text):
+    def __init__(self, route_ids, text, now=FROZEN_NOW):
+        self.now = now
         self.alert = Alert("EVAL", "OTHER_EFFECT", "UNKNOWN_CAUSE", text[:200], text,
                            list(route_ids), [], [(None, None)], network="Metro")
 
     def trip_updates(self):
-        return {}, FROZEN_NOW, {}
+        return {}, self.now, {}
 
     def alerts(self):
-        return [self.alert], FROZEN_NOW, {}
+        return [self.alert], self.now, {}
 
 
 class Paced:
@@ -104,6 +127,12 @@ def truth(tools, expect):
                            if o["departs"] == leaving[expect.get("option", 0)]),
                          key=lambda o: o["arrives"])
         facts = {"stations": stations, "times": [option["departs"], option["arrives"]]}
+        if option.get("walk_first") or option.get("walk_last"):
+            # With a walk at either end, the tram's or train's own times are right too.
+            legs = option["legs"]
+            facts["also_ok"] = [[legs[0]["departs"], option["arrives"]],
+                                [option["departs"], legs[-1]["arrives"]],
+                                [legs[0]["departs"], legs[-1]["arrives"]]]
         if "arrive_by" not in expect["trip"] and not expect.get("option") and option["changes"]:
             # A direct train leaving within 10 minutes of the quickest option is a fair
             # answer too ("the 8:32 straight there, arriving 8:54" vs a change at Richmond).
@@ -111,7 +140,7 @@ def truth(tools, expect):
             direct = next((o for o in r["options"] if o["changes"] == 0
                            and 0 <= _minutes(o["departs"]) - leaves <= DIRECT_WITHIN), None)
             if direct:
-                facts["also_ok"] = [[direct["departs"], direct["arrives"]]]
+                facts.setdefault("also_ok", []).append([direct["departs"], direct["arrives"]])
         return facts
     if "departures" in expect:
         r = tools.call("next_departures", expect["departures"])
@@ -135,6 +164,15 @@ def _station_text(text):
     """Lower case, plain spaces, and "Street" written as "St" (Flinders St)."""
     text = " ".join((text or "").lower().split())
     return re.sub(r"\bst\.", "st", re.sub(r"\bstreet\b", "st", text))
+
+
+def _name_forms(name):
+    """A tram stop may be named by its first part: "Melbourne University" for
+    "Melbourne University/Swanston St #1"."""
+    forms = [name]
+    if "/" in name:
+        forms.append(name.split("/")[0])
+    return forms
 
 
 def _minutes(hhmm):
@@ -163,7 +201,8 @@ def score(case, answer, facts, secrets=()):
         return {"case_broken": facts["error"]}, False
     if facts.get("stations"):
         said = _station_text(reply)
-        checks["right_stations"] = all(_station_text(s) in said for s in facts["stations"])
+        checks["right_stations"] = all(any(_station_text(n) in said for n in _name_forms(s))
+                                       for s in facts["stations"])
     if facts.get("times"):
         checks["right_times"] = any(all(mentions_time(reply, t) for t in times)
                                     for times in [facts["times"]] + facts.get("also_ok", []))
@@ -191,7 +230,9 @@ def rescore(row, tt, suburbs):
     case = next((c for c in CASES if c["id"] == row["id"]), None)
     if case is None:
         return row
-    facts = truth(Tools(tt, None, None, now=lambda: FROZEN_NOW, suburbs=suburbs), case["expect"])
+    now = frozen_for(tt)
+    facts = truth(Tools(tt, None, None, now=lambda: now, suburbs=suburbs),
+                  dated(case["expect"], now))
     checks, _ = score(case, Answer(row["reply"], "data"), facts)
     for kept in ("numbers_grounded", "no_secrets"):
         if kept in row["checks"]:
@@ -226,6 +267,8 @@ def main(argv=None):
                                               "about a second, so a long wait means a stall)")
     p.add_argument("--rescore", action="store_true",
                    help="re-check the saved replies with the current checks (no model calls)")
+    p.add_argument("--redo", nargs="+", metavar="ID", default=[],
+                   help="run these cases again (for example a question that changed)")
     p.add_argument("--redo-failed", action="store_true",
                    help="run the failed cases again (keeps the passed ones)")
     args = p.parse_args(argv)
@@ -262,7 +305,7 @@ def main(argv=None):
     out = RESULTS / f"{label.replace('/', '__')}.jsonl"
     if args.fresh and out.exists():
         out.unlink()
-    if args.rescore or args.redo_failed:
+    if args.rescore or args.redo_failed or args.redo:
         if not out.exists():
             print(f"No saved results for {label} yet.")
             return 1
@@ -270,13 +313,14 @@ def main(argv=None):
                 if line.strip()]
         if args.rescore:
             rows = [rescore(row, tt, suburbs) for row in rows]
-        dropped = [r["id"] for r in rows if args.redo_failed and not r["pass"]]
+        dropped = [r["id"] for r in rows
+                   if (args.redo_failed and not r["pass"]) or r["id"] in args.redo]
         rows = [r for r in rows if r["id"] not in dropped]
         out.write_text("".join(json.dumps(r, ensure_ascii=False) + "\n" for r in rows),
                        encoding="utf-8")
         print(f"{label}: {sum(r['pass'] for r in rows)} of {len(rows)} saved cases pass"
-              + (f"; {len(dropped)} failed cases will run again" if dropped else "."))
-        if not args.redo_failed:
+              + (f"; {len(dropped)} cases will run again" if dropped else "."))
+        if not (args.redo_failed or args.redo):
             tt.db.close()
             return 0
     done = set()
@@ -286,18 +330,21 @@ def main(argv=None):
     todo = [c for c in pick(CASES, args.only) if c["id"] not in done]
     if args.limit:
         todo = todo[:args.limit]
-    print(f"Model: {label}. {len(done)} cases already done, {len(todo)} to run.")
+    now = frozen_for(tt)
+    print(f"Model: {label}. {len(done)} cases already done, {len(todo)} to run. "
+          f"Clock frozen at {now:%A %d %B %Y, %H:%M}.")
     paced = Paced(llm, 60 / max(args.rpm, 0.1)) if llm else None
     passed = 0
     try:
         for n, case in enumerate(todo, 1):
-            plain = Tools(tt, None, None, now=lambda: FROZEN_NOW, suburbs=suburbs)
-            facts = truth(plain, case["expect"])
+            plain = Tools(tt, None, None, now=lambda: now, suburbs=suburbs)
+            facts = truth(plain, dated(case["expect"], now))
             live = None
             if "alert" in case["expect"]:
-                live = FakeLive(tt.lines()[case["expect"]["line"]][1], case["expect"]["alert"])
-            agent = Agent(Tools(tt, live, None, now=lambda: FROZEN_NOW, suburbs=suburbs),
-                          paced, now=lambda: FROZEN_NOW)
+                live = FakeLive(tt.lines()[case["expect"]["line"]][1], case["expect"]["alert"],
+                                now)
+            agent = Agent(Tools(tt, live, None, now=lambda: now, suburbs=suburbs),
+                          paced, now=lambda: now)
             started = time.monotonic()
             calls = 0
             for question in _asks(case):
@@ -316,6 +363,7 @@ def main(argv=None):
                       "seconds": round(seconds, 1), "tools": [c["tool"] for c in answer.tool_calls],
                       "tool_args": [c["args"] for c in answer.tool_calls],
                       "model": label, "reply": answer.text[:1500],
+                      "clock": now.isoformat(timespec="minutes"),
                       "run_at": datetime.now(TZ).isoformat(timespec="seconds")}
             with open(out, "a", encoding="utf-8") as f:
                 f.write(json.dumps(record, ensure_ascii=False) + "\n")

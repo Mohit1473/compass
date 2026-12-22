@@ -79,7 +79,8 @@ def main():
         return 1
     parts = ["# Compass evaluation results", "",
              f"{len(CASES)} questions; the right answers are worked out from the timetable at"
-             " run time with a frozen clock (Monday 21 Dec 2026, 8 pm). See evaluation/cases.py.",
+             " run time with a frozen clock (a Monday, 8 pm: 21 Dec 2026 or the first Monday after it"
+             " that the timetable covers). See evaluation/cases.py.",
              ""]
     for f in files:
         rows = load(f)

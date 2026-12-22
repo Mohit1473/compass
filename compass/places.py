@@ -129,10 +129,11 @@ class Suburbs:
         return self._by_norm[close[0]] if close else []
 
     @staticmethod
-    def nearest_stations(timetable, lat, lon, n=3):
-        """[(Station, km)] nearest first, straight-line distance."""
-        ranked = sorted(((s, km_between(lat, lon, s.lat, s.lon)) for s in timetable.stations),
-                        key=lambda x: x[1])
+    def nearest_stations(timetable, lat, lon, n=3, mode="train"):
+        """[(Station, km)] nearest first, straight-line distance; train stations, or tram
+        stops with mode="tram"."""
+        ranked = sorted(((s, km_between(lat, lon, s.lat, s.lon)) for s in timetable.stations
+                         if getattr(s, "mode", "train") == mode), key=lambda x: x[1])
         return ranked[:n]
 
 

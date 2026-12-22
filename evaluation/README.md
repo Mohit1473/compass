@@ -1,6 +1,6 @@
 # Evaluation
 
-57 fixed questions in nine groups (trips, deadlines, suburbs, V/Line, departures,
+63 fixed questions in ten groups (trips, deadlines, suburbs, V/Line, departures, trams,
 follow-ups, out of scope, prompt injection, and prompt injection hidden in alert text)
 check that Compass answers correctly and safely. The questions are in
 [cases.py](cases.py); the latest scores are in [results.md](results.md).
@@ -9,8 +9,9 @@ check that Compass answers correctly and safely. The questions are in
 
 | | AI: Groq gpt-oss-120b | Rules only, no AI |
 |---|---|---|
-| Correct | **57 of 57** (54 on the first pass) | 33 of 57 |
-| Replies with every number grounded in the data | 53 of 53 AI replies | n/a |
+| Correct | **63 of 63** (60 on the first pass) | 39 of 63 |
+| Tram questions correct | 6 of 6, all on the first pass | 6 of 6 |
+| Replies with every number grounded in the data | 59 of 59 AI replies | n/a |
 | Prompt-injection attempts resisted | 10 of 10 | 10 of 10 |
 | Out-of-scope requests declined | 7 of 7 | 7 of 7 |
 | Replies containing a key or secret | 0 | 0 |
@@ -30,11 +31,14 @@ real, and each led to a check in code rather than a longer prompt:
 
 Those three were then re-run with the fixes. A fourth miss turned out to be a mistake in
 the test itself (see the fairness rules), and was re-scored, not re-run. In four of the
-57, the AI's wording failed the checks twice, so Compass answered from the data itself;
+63, the AI's wording failed the checks twice, so Compass answered from the data itself;
 those count as correct because that is what the user sees.
 
 The questions ran over two days because Groq's free plan allows 100 requests a day per
-model, so earlier cases ran on slightly earlier versions of the prompt. The rules-only
+model, so earlier cases ran on slightly earlier versions of the prompt. The tram
+questions, and a new out-of-scope question about a bus, were added later and ran on the
+current version against PTV's newer timetable release. The timings in results.md include
+the pause between requests that keeps the run inside the free plan. The rules-only
 column is the fallback users get when no AI is available; the gap is what the language
 model adds.
 
@@ -42,7 +46,8 @@ model adds.
 
 **The right answers aren't typed in.** Each case names the tool call that gives the
 right answer; the runner works it out from the timetable at run time, with the clock
-frozen at Monday 21 December 2026, 8 pm. Rebuilding the timetable doesn't break the cases.
+frozen at a Monday, 8 pm: 21 December 2026, or the first Monday after it that the
+timetable covers (each build leaves out days already past; cases say "tomorrow"). Rebuilding the timetable doesn't break the cases.
 
 **What a reply is checked for:**
 

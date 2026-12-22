@@ -20,7 +20,9 @@ GTFS details handled here:
 """
 import csv
 import difflib
+import hashlib
 import io
+import math
 import re
 import sqlite3
 import zipfile
@@ -33,7 +35,8 @@ from .config import TZ
 
 SCHEMA = """
 CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT);
-CREATE TABLE stations (station_id TEXT PRIMARY KEY, name TEXT NOT NULL, lat REAL, lon REAL);
+CREATE TABLE stations (station_id TEXT PRIMARY KEY, name TEXT NOT NULL, lat REAL, lon REAL,
+                       mode TEXT NOT NULL DEFAULT 'train');
 CREATE TABLE stops (stop_id TEXT PRIMARY KEY, station_id TEXT, name TEXT, platform TEXT);
 CREATE TABLE routes (route_id TEXT PRIMARY KEY, line TEXT NOT NULL, long_name TEXT,
                      replacement INTEGER NOT NULL, colour TEXT, network TEXT NOT NULL);
@@ -44,6 +47,10 @@ CREATE TABLE stop_times (trip_id TEXT NOT NULL, seq INTEGER NOT NULL, stop_id TE
 CREATE TABLE services (service_id TEXT PRIMARY KEY, days TEXT NOT NULL, start TEXT, end TEXT);
 CREATE TABLE service_dates (service_id TEXT NOT NULL, date TEXT NOT NULL, kind INTEGER NOT NULL);
 CREATE TABLE hubs (station_id TEXT PRIMARY KEY, lines INTEGER NOT NULL);
+CREATE TABLE service_alias (service_id TEXT PRIMARY KEY, same_as TEXT NOT NULL);
+CREATE TABLE trip_alias (trip_id TEXT PRIMARY KEY, same_as TEXT NOT NULL);
+CREATE TABLE walks (a TEXT NOT NULL, b TEXT NOT NULL, seconds INTEGER NOT NULL,
+                    PRIMARY KEY (a, b));
 """
 INDEXES = """
 CREATE INDEX st_station_dep ON stop_times (station_id, dep);
@@ -53,9 +60,16 @@ CREATE INDEX trips_block ON trips (block_id);
 """
 # A station served by at least this many lines counts as an interchange.
 HUB_MIN_LINES = 4
+# Places this close are linked by a walk (a tram stop beside a station, the corners of
+# one intersection). Walking time: straight line x 1.3 for real streets, at 1.2 m/s,
+# plus a minute to cross roads and find the platform.
+WALK_MAX_METRES = 250
+WALK_DETOUR, WALK_SPEED, WALK_EXTRA = 1.3, 1.2, 60
 
 # Feed number in PTV route IDs ("aus:vic:vic-01-ART:") -> network name.
-NETWORKS = {"01": "V/Line", "02": "Metro"}
+NETWORKS = {"01": "V/Line", "02": "Metro", "03": "Tram"}
+# GTFS route_type -> how Compass names the mode.
+MODES = {"0": "tram", "2": "train"}
 
 WANTED = ("routes.txt", "stops.txt", "trips.txt", "stop_times.txt", "calendar.txt",
           "calendar_dates.txt")
@@ -66,6 +80,8 @@ ALIASES = {
     "spencer street": "Southern Cross", "southern x": "Southern Cross",
     "melb central": "Melbourne Central", "mc": "Melbourne Central",
     "jolimont mcg": "Jolimont", "mcg": "Jolimont",
+    "melbourne uni": "Melbourne University/Swanston St", "unimelb": "Melbourne University/Swanston St",
+    "uni of melbourne": "Melbourne University/Swanston St",
 }
 
 
@@ -81,6 +97,45 @@ def short_name(name):
     return re.sub(r"\s+(Railway\s+)?Station$", "", name)
 
 
+def tram_stop_name(name):
+    """PTV's newer feeds give city tram stops a parent named number-first
+    ("11-Collins St/Swanston St", "D14-Southern Cross Station/Collins St"); write it the
+    way the stops themselves are named: 'Collins St/Swanston St #11'."""
+    name = " ".join(name.split())
+    m = re.match(r"^([A-Za-z]?\d+[A-Za-z]?)-(\S.*)$", name)
+    return f"{m[2]} #{m[1]}" if m else name
+
+
+def runs_between(cal, added, lo, hi):
+    """Whether a service runs on any day from lo to hi (YYYYMMDD strings), from its
+    calendar row (or None) and the dates calendar_dates adds. Removed dates are ignored,
+    so a service is only ever kept too readily, never dropped wrongly."""
+    if any(lo <= d <= hi for d in added):
+        return True
+    if not cal:
+        return False
+    first, last = max(cal["start_date"], lo), min(cal["end_date"], hi)
+    if first > last:
+        return False
+    day = datetime.strptime(first, "%Y%m%d").date()
+    end = datetime.strptime(last, "%Y%m%d").date()
+    flags = [cal[d] for d in ("monday", "tuesday", "wednesday", "thursday", "friday",
+                              "saturday", "sunday")]
+    for _ in range(7):                      # a week covers every weekday
+        if day > end:
+            return False
+        if flags[day.weekday()] == "1":
+            return True
+        day += timedelta(days=1)
+    return False
+
+
+def tram_stop_id(name):
+    """Tram stops have no parent station; the two sides of the road share a name
+    ("Glenferrie Rd/Wattletree Rd #45"), so the pair becomes one place."""
+    return "tram:" + re.sub(r"[^a-z0-9]+", "-", name.lower()).strip("-")
+
+
 def feed_code(route_ids):
     """'01' for V/Line, '02' for Metro, from the route IDs; '' if they don't say."""
     for rid in route_ids:
@@ -91,9 +146,10 @@ def feed_code(route_ids):
 
 
 # ---- building ------------------------------------------------------------------
-def build(zip_paths, db_path):
-    """Build the timetable database from one GTFS zip or a list of them (Metro and
-    V/Line together). Returns a summary dict."""
+def build(zip_paths, db_path, since=None, until=None):
+    """Build the timetable database from one GTFS zip or a list of them (Metro, V/Line
+    and trams together). With `since` (a date), days before it are left out; with `until`,
+    days after it (PTV's feeds can run months ahead). Returns a summary dict."""
     if isinstance(zip_paths, (str, Path)):
         zip_paths = [zip_paths]
     zip_paths, db_path = [Path(z) for z in zip_paths], Path(db_path)
@@ -110,17 +166,21 @@ def build(zip_paths, db_path):
                     if missing:
                         raise ValueError(f"{zip_path.name} is not a GTFS zip, missing: "
                                          f"{', '.join(missing)}")
-                    network = _load_feed(z, db, index, many, stations, used, starts, ends)
+                    network = _load_feed(z, db, index, many, stations, used, starts, ends,
+                                         since, until)
                     networks.append(network)
-            db.executemany("INSERT INTO stations VALUES (?,?,?,?)",
+            db.executemany("INSERT INTO stations VALUES (?,?,?,?,?)",
                            [v for k, v in stations.items() if k in used])
+            db.executemany("INSERT INTO walks VALUES (?,?,?)",
+                           _walks([v for k, v in stations.items() if k in used]))
             db.executescript(INDEXES)
             # Interchanges: stations served by several lines. Two-change trips only
             # change at these, which keeps the search fast and the advice sensible.
             db.execute(
                 "INSERT INTO hubs SELECT st.station_id, COUNT(DISTINCT r.line) FROM stop_times st"
                 " JOIN trips t USING (trip_id) JOIN routes r USING (route_id)"
-                " WHERE r.replacement = 0 AND st.station_id IS NOT NULL"
+                " WHERE r.replacement = 0 AND st.station_id IN"
+                " (SELECT station_id FROM stations WHERE mode = 'train')"
                 " GROUP BY st.station_id HAVING COUNT(DISTINCT r.line) >= ?", (HUB_MIN_LINES,))
             summary = {
                 "source": ", ".join(z.parent.name + "/" + z.name for z in zip_paths),
@@ -142,8 +202,13 @@ def build(zip_paths, db_path):
     return summary
 
 
-def _load_feed(z, db, index, many, stations, used, starts, ends):
-    """Load one GTFS zip into the open database. Returns its network name."""
+def _load_feed(z, db, index, many, stations, used, starts, ends, since=None, until=None):
+    """Load one GTFS zip into the open database. Returns its network name.
+
+    Two size savings matter for trams, whose feed repeats every trip for every day
+    (157,000 trips, 7 million stop times): days that run exactly the same trips are
+    stored once, with the others pointing at that copy (service_alias), and with
+    `since`, days already past are skipped."""
     def rows(name):
         with z.open(name) as f:
             yield from csv.DictReader(io.TextIOWrapper(f, encoding="utf-8-sig"))
@@ -152,33 +217,66 @@ def _load_feed(z, db, index, many, stations, used, starts, ends):
     code = feed_code(r["route_id"] for r in routes)
     network = NETWORKS.get(code, "Metro" if index == 0 else f"Network {index + 1}")
     prefix = f"{code or index + 1}:" if many else ""
+    mode = MODES.get(routes[0].get("route_type", "2") if routes else "2", "train")
 
     stop_station = {}
     for r in rows("stops.txt"):
         if r.get("location_type") == "1":
-            stations.setdefault(r["stop_id"], (r["stop_id"], short_name(r["stop_name"]),
-                                               float(r["stop_lat"]), float(r["stop_lon"])))
+            name = (tram_stop_name(r["stop_name"]) if mode == "tram"
+                    else short_name(r["stop_name"]))
+            stations.setdefault(r["stop_id"], (r["stop_id"], name,
+                                               float(r["stop_lat"]), float(r["stop_lon"]), mode))
     stops = []
     for r in rows("stops.txt"):
         if r.get("location_type", "") in ("", "0"):
             parent = r.get("parent_station") or None
+            if parent is None and mode == "tram":
+                parent = tram_stop_id(r["stop_name"])
+                stations.setdefault(parent, (parent, r["stop_name"].strip(),
+                                             float(r["stop_lat"]), float(r["stop_lon"]), mode))
             stop_station[r["stop_id"]] = parent
             stops.append((r["stop_id"], parent, r["stop_name"], r.get("platform_code") or None))
     # Platforms both networks use appear in both feeds: keep the first copy.
     db.executemany("INSERT OR IGNORE INTO stops VALUES (?,?,?,?)", stops)
     db.executemany("INSERT INTO routes VALUES (?,?,?,?,?,?)", [
-        (r["route_id"], r["route_short_name"] if "-R:" not in r["route_id"]
+        (r["route_id"],
+         f"Route {r['route_short_name']}" if mode == "tram"
+         else r["route_short_name"] if "-R:" not in r["route_id"]
          else r["route_long_name"].replace(" Line", ""), r["route_long_name"],
          1 if "-R:" in r["route_id"] or "Replacement" in r["route_short_name"] else 0,
          r.get("route_color"), network) for r in routes])
+
+    # Which days each service runs, to skip the past and merge repeated days.
+    day_cols = ("monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday")
+    cal = list(rows("calendar.txt"))
+    extra = list(rows("calendar_dates.txt"))
+    cutoff = since.strftime("%Y%m%d") if since else "00000000"
+    horizon = until.strftime("%Y%m%d") if until else "99999999"
+    cal_by_id = {r["service_id"]: r for r in cal}
+    added = {}
+    for r in extra:
+        if r["exception_type"] == "1":
+            added.setdefault(r["service_id"], []).append(r["date"])
+    current = {sid for sid in set(cal_by_id) | set(added)
+               if runs_between(cal_by_id.get(sid), added.get(sid, ()), cutoff, horizon)}
+
+    trips = [r for r in rows("trips.txt") if r["service_id"] in current]
+    same_as, trip_same_as = _repeated_days(z, trips)
+    kept = {r["trip_id"] for r in trips if r["service_id"] not in same_as}
     # block_id names the physical train; feeds are prefixed so blocks never collide.
     db.executemany("INSERT INTO trips VALUES (?,?,?,?,?,?)", [
         (r["trip_id"], r["route_id"], prefix + r["service_id"], r.get("trip_headsign"),
          int(r["direction_id"]) if r.get("direction_id") else None,
          (prefix + r["block_id"]) if r.get("block_id") else None)
-        for r in rows("trips.txt")])
+        for r in trips if r["trip_id"] in kept])
+    db.executemany("INSERT INTO service_alias VALUES (?,?)",
+                   [(prefix + sid, prefix + canon) for sid, canon in same_as.items()])
+    # Live feeds name each day's own copy of a trip: remember which stored trip it is.
+    db.executemany("INSERT OR IGNORE INTO trip_alias VALUES (?,?)", trip_same_as.items())
     batch = []
     for r in rows("stop_times.txt"):
+        if r["trip_id"] not in kept:
+            continue
         station = stop_station.get(r["stop_id"])
         used.add(station)
         batch.append((r["trip_id"], int(r["stop_sequence"]), r["stop_id"], station,
@@ -187,18 +285,86 @@ def _load_feed(z, db, index, many, stations, used, starts, ends):
             db.executemany("INSERT INTO stop_times VALUES (?,?,?,?,?,?)", batch)
             batch.clear()
     db.executemany("INSERT INTO stop_times VALUES (?,?,?,?,?,?)", batch)
-    day_cols = ("monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday")
-    cal = list(rows("calendar.txt"))
     db.executemany("INSERT INTO services VALUES (?,?,?,?)", [
         (prefix + r["service_id"], "".join(r[d] for d in day_cols), r["start_date"],
-         r["end_date"]) for r in cal])
+         r["end_date"]) for r in cal if r["service_id"] in current])
     db.executemany("INSERT INTO service_dates VALUES (?,?,?)", [
         (prefix + r["service_id"], r["date"], int(r["exception_type"]))
-        for r in rows("calendar_dates.txt")])
+        for r in extra if r["service_id"] in current])
     if cal:
-        starts.append(min(r["start_date"] for r in cal))
-        ends.append(max(r["end_date"] for r in cal))
+        starts.append(max(min(r["start_date"] for r in cal), cutoff))
+        ends.append(min(max(r["end_date"] for r in cal), horizon))
     return network
+
+
+def metres_between(lat1, lon1, lat2, lon2):
+    """Straight-line distance in metres (fine at walking distances)."""
+    x = math.radians(lon2 - lon1) * math.cos(math.radians((lat1 + lat2) / 2))
+    y = math.radians(lat2 - lat1)
+    return 6_371_000 * math.hypot(x, y)
+
+
+def _walks(places):
+    """(a, b, seconds) both ways for places within WALK_MAX_METRES of each other, not
+    counting a train station and its own platforms (those are already one place)."""
+    out = []
+    cells = {}
+    for p in places:                       # a coarse grid keeps this fast
+        cells.setdefault((round(p[2] * 200), round(p[3] * 200)), []).append(p)
+    for (cy, cx), here in cells.items():
+        near = [q for dy in (-1, 0, 1) for dx in (-1, 0, 1)
+                for q in cells.get((cy + dy, cx + dx), [])]
+        for a in here:
+            for b in near:
+                if a[0] >= b[0] or (a[4] == "train" and b[4] == "train"):
+                    continue
+                m = metres_between(a[2], a[3], b[2], b[3])
+                if m <= WALK_MAX_METRES:
+                    secs = int(m * WALK_DETOUR / WALK_SPEED + WALK_EXTRA)
+                    out += [(a[0], b[0], secs), (b[0], a[0], secs)]
+    return out
+
+
+def _repeated_days(z, trips):
+    """({service_id: the service it repeats exactly}, {trip_id: the stored trip it
+    repeats}): same routes, directions, headsigns and stop times. Fingerprints are built
+    while streaming stop_times, so memory stays small however big the feed is."""
+    wanted = {r["trip_id"] for r in trips}
+    digest = {}
+    with z.open("stop_times.txt") as f:
+        reader = csv.reader(io.TextIOWrapper(f, encoding="utf-8-sig"))
+        head = next(reader)
+        ti, si, ai, di, qi = (head.index(c) for c in ("trip_id", "stop_id", "arrival_time",
+                                                      "departure_time", "stop_sequence"))
+        for row in reader:
+            tid = row[ti]
+            if tid not in wanted:
+                continue
+            h = digest.get(tid)
+            if h is None:
+                h = digest[tid] = hashlib.blake2b(digest_size=16)
+            h.update(f"{row[qi]}|{row[si]}|{row[ai]}|{row[di]};".encode())
+    by_service, fingerprint = {}, {}
+    for r in trips:
+        trip = hashlib.blake2b(
+            f"{r['route_id']}|{r.get('direction_id')}|{r.get('trip_headsign')}|".encode()
+            + digest.get(r["trip_id"], hashlib.blake2b()).digest(), digest_size=16).digest()
+        fingerprint[r["trip_id"]] = trip
+        by_service.setdefault(r["service_id"], []).append((trip, r["trip_id"]))
+    first, same_as = {}, {}
+    for sid in sorted(by_service):
+        key = hashlib.blake2b(b"".join(sorted(t for t, _ in by_service[sid]))).digest()
+        if key in first:
+            same_as[sid] = first[key]
+        else:
+            first[key] = sid
+    trip_same_as = {}
+    for sid, canon in same_as.items():
+        stored = {t: tid for t, tid in by_service[canon]}
+        for t, tid in by_service[sid]:
+            if t in stored:
+                trip_same_as[tid] = stored[t]
+    return same_as, trip_same_as
 
 
 # ---- querying ------------------------------------------------------------------
@@ -208,6 +374,7 @@ class Station:
     name: str
     lat: float
     lon: float
+    mode: str = "train"            # "train" or "tram"
 
 
 @dataclass(frozen=True)
@@ -235,14 +402,21 @@ class Leg:
 @dataclass(frozen=True)
 class Journey:
     legs: tuple
+    # A walk before the first leg or after the last: (from place, to place, seconds).
+    walk_before: tuple | None = None
+    walk_after: tuple | None = None
 
     @property
     def departs(self):
-        return self.legs[0].departs
+        """When to leave the origin (before any walk to the first stop)."""
+        walk = self.walk_before[2] if self.walk_before else 0
+        return self.legs[0].departs - timedelta(seconds=walk)
 
     @property
     def arrives(self):
-        return self.legs[-1].arrives
+        """When you reach the destination (after any walk from the last stop)."""
+        walk = self.walk_after[2] if self.walk_after else 0
+        return self.legs[-1].arrives + timedelta(seconds=walk)
 
     @property
     def minutes(self):
@@ -263,7 +437,8 @@ class Journey:
         count. V/Line publishes no blocks, so a V/Line 'change' is always a change."""
         out = []
         for a, b in zip(self.legs, self.legs[1:]):
-            joined = a.last_stop and b.first_stop and (b.departs - a.arrives) <= timedelta(minutes=3)
+            joined = (a.last_stop and b.first_stop and a.to_station_id == b.from_station_id
+                      and (b.departs - a.arrives) <= timedelta(minutes=3))
             if a.block_id or b.block_id:
                 out.append(joined and a.block_id == b.block_id)
             else:
@@ -305,6 +480,15 @@ def _normalise(text):
     return re.sub(r"\s+", " ", text).strip()
 
 
+# Words that don't tell two tram stops apart.
+_GENERIC = {"st", "rd", "street", "road", "ave", "av", "pde", "hwy", "station", "stop",
+            "and", "the", "at", "corner", "of", "cnr", "tram", "nr", "near"}
+
+
+def _words(norm):
+    return {w for w in norm.split() if w not in _GENERIC and not w.isdigit()}
+
+
 def service_day_start(service_date):
     """When a GTFS service day starts counting: noon minus 12 hours, local time.
     Usually midnight, but correct on daylight-saving change days too."""
@@ -322,7 +506,8 @@ class Timetable:
                                   check_same_thread=False)
         self.db.row_factory = sqlite3.Row
         self.meta = dict(self.db.execute("SELECT key, value FROM meta").fetchall())
-        self._stations = [Station(r["station_id"], r["name"], r["lat"], r["lon"])
+        self._stations = [Station(r["station_id"], r["name"], r["lat"], r["lon"],
+                                  r["mode"] if "mode" in r.keys() else "train")
                           for r in self.db.execute("SELECT * FROM stations ORDER BY name")]
         self._by_norm = {_normalise(s.name): s for s in self._stations}
 
@@ -332,7 +517,7 @@ class Timetable:
         return list(self._stations)
 
     def station(self, station_id):
-        return next((s for s in self._stations if s.station_id == station_id), None)
+        return self._by_id().get(station_id)
 
     # Below this a match is a guess ("airport" -> "Aircraft"), so it isn't offered.
     MIN_MATCH = 0.65
@@ -344,14 +529,26 @@ class Timetable:
         if not query:
             return []
         query = _normalise(ALIASES.get(query, query))
+        words = _words(query)
         scored = []
         for norm, station in self._by_norm.items():
+            tram = station.mode == "tram"
             if norm == query:
                 score = 1.0
+            elif tram and norm.startswith(query):
+                # Streets in the order PTV names the stop ("Glenferrie Rd/Wattletree Rd"
+                # for "Glenferrie Rd/Wattletree Rd #45"): the stop meant.
+                score = 0.95 if len(words) >= 2 else 0.72
             elif norm.startswith(query) or query.startswith(norm):
                 score = 0.9 - 0.01 * abs(len(norm) - len(query))
             elif query in norm:
-                score = 0.8
+                # A suburb's name inside a street's ("St Kilda" in "Alma Rd/St Kilda Rd")
+                # isn't a match: the suburb's nearest station is used instead.
+                score = 0.6 if tram else 0.8
+            elif len(words) >= 2 and words <= _words(norm):
+                # Every street named, in any order ("Swanston St/Collins St" finds
+                # "Collins St/Swanston St #11").
+                score = 0.86
             else:
                 score = difflib.SequenceMatcher(None, query, norm).ratio() * 0.85
             scored.append((score, station))
@@ -413,6 +610,13 @@ class Timetable:
         """
         if self.has_trip(trip_id):
             return trip_id, "exact"
+        try:
+            repeat = self.db.execute("SELECT same_as FROM trip_alias WHERE trip_id=?",
+                                     (trip_id,)).fetchone()
+        except sqlite3.OperationalError:                  # an older timetable
+            repeat = None
+        if repeat:
+            return repeat[0], "repeat"
         key = self.trip_key(trip_id)
         if key is None:
             if self.ADDED_TRIP_ID.match(trip_id or ""):
@@ -449,8 +653,45 @@ class Timetable:
             " ORDER BY r.line", (station_id,))]
 
     # -- calendar
+    def walks(self, station_id):
+        """[(nearby place, walking seconds)], nearest first (empty for older timetables)."""
+        if getattr(self, "_walk_map", None) is None:
+            self._walk_map = {}
+            try:
+                for a, b, secs in self.db.execute("SELECT a, b, seconds FROM walks "
+                                                  "ORDER BY a, seconds"):
+                    self._walk_map.setdefault(a, []).append((b, secs))
+            except sqlite3.OperationalError:
+                pass
+        return self._walk_map.get(station_id, [])
+
+    def walk_seconds(self, a, b):
+        """Walking time between two linked places; 0 for the same place, None if far."""
+        if a == b:
+            return 0
+        return next((secs for other, secs in self.walks(a) if other == b), None)
+
+    def station_mode(self, station_id):
+        found = self._by_id().get(station_id)
+        return found.mode if found else "train"
+
+    def _by_id(self):
+        if getattr(self, "_station_ids", None) is None:
+            self._station_ids = {s.station_id: s for s in self._stations}
+        return self._station_ids
+
+    def _aliases(self):
+        """{service: the stored service it repeats} (empty for older timetables)."""
+        if getattr(self, "_alias_map", None) is None:
+            try:
+                self._alias_map = dict(self.db.execute(
+                    "SELECT service_id, same_as FROM service_alias").fetchall())
+            except sqlite3.OperationalError:
+                self._alias_map = {}
+        return self._alias_map
+
     def services_on(self, day):
-        """Service IDs running on a date."""
+        """Service IDs running on a date (repeated days mapped to their stored copy)."""
         ymd = day.strftime("%Y%m%d")
         weekday = day.weekday()
         running = {r["service_id"] for r in self.db.execute(
@@ -462,7 +703,8 @@ class Timetable:
                 running.add(r["service_id"])
             elif r["kind"] == 2:
                 running.discard(r["service_id"])
-        return running
+        aliases = self._aliases()
+        return {aliases.get(sid, sid) for sid in running}
 
     def covers(self, day):
         ymd = day.strftime("%Y%m%d")
@@ -721,9 +963,12 @@ class Timetable:
         """Is there time to change from leg1 to leg2 (or is it the same train)?"""
         if Journey((leg1, leg2)).stays_on[0]:
             return True
+        walk = self.walk_seconds(leg1.to_station_id, leg2.from_station_id)
+        if walk is None:
+            return False
         needed = (self.MIN_CHANGE if leg1.network == leg2.network
                   else self.MIN_CROSS_NETWORK_CHANGE)
-        return leg2.departs - leg1.arrives >= needed
+        return leg2.departs - leg1.arrives >= needed + timedelta(seconds=walk)
 
     def _two_change(self, origin_id, destination_id, after, window_minutes,
                     include_replacement, departures=10):
@@ -743,7 +988,7 @@ class Timetable:
                 leg1 = first[0]
                 key = (station_id, leg1.arrives, leg1.network)
                 if key not in tried:
-                    rest = self.journeys(station_id, destination_id, leg1.arrives,
+                    rest = self._journeys(station_id, destination_id, leg1.arrives,
                                          window_minutes=90, limit=4,
                                          include_replacement=include_replacement,
                                          max_changes=1)
@@ -755,6 +1000,33 @@ class Timetable:
 
     def journeys(self, origin_id, destination_id, after, window_minutes=120, limit=5,
                  include_replacement=True, max_changes=2):
+        """Ways to get from origin to destination leaving at or after `after`, including
+        a short walk at either end when the trip starts or ends by tram, or mixes trams
+        and trains (a station's nearest tram stops). See _journeys for the rules."""
+        found = self._journeys(origin_id, destination_id, after, window_minutes, limit,
+                               include_replacement, max_changes)
+        modes = {self.station_mode(origin_id), self.station_mode(destination_id)}
+        if modes == {"train"}:
+            return found
+        starts = [(origin_id, 0)] + self.walks(origin_id)[:self.WALK_ENDS]
+        ends = [(destination_id, 0)] + self.walks(destination_id)[:self.WALK_ENDS]
+        for o, w1 in starts:
+            for d, w2 in ends:
+                if (o, d) == (origin_id, destination_id) or o == d:
+                    continue
+                # Walking at both ends is rarely best; one change is enough with a walk.
+                for j in self._journeys(o, d, after + timedelta(seconds=w1),
+                                        window_minutes, limit, include_replacement,
+                                        0 if w1 and w2 else min(max_changes, 1)):
+                    found.append(Journey(j.legs, (origin_id, o, w1) if w1 else None,
+                                         (d, destination_id, w2) if w2 else None))
+        return self._best(found)[:limit]
+
+    # Nearby stops tried at each end of a tram trip (nearest first).
+    WALK_ENDS = 2
+
+    def _journeys(self, origin_id, destination_id, after, window_minutes=120, limit=5,
+                  include_replacement=True, max_changes=2):
         """Ways to get from origin to destination leaving at or after `after` (an aware
         datetime): direct trains, trips with one change and (if max_changes >= 2) with
         two, the first at an interchange.
@@ -786,6 +1058,17 @@ class Timetable:
         options = [Journey((leg,)) for leg in direct] + [Journey(pair) for pair in through]
         if max_changes >= 1:
             feeders = self._feeders(destination_id)
+            # Onward rides from each change point, fetched once for the whole search
+            # (frequent trams would otherwise mean thousands of small lookups).
+            onward_cache = {}
+
+            def onward_from(via, ready):
+                legs = onward_cache.get(via)
+                if legs is None:
+                    legs = onward_cache[via] = self._legs(
+                        via, destination_id, after, window_minutes + 90, 400,
+                        include_replacement)
+                return [leg for leg in legs if leg.departs >= ready][:8]
             leaving = covered(self._departures(origin_id, after, window_minutes, limit * 3,
                                                include_replacement), limit * 3,
                               lambda d: d[0])
@@ -798,17 +1081,21 @@ class Timetable:
                 for station_id, arrives in calls:
                     if beat is not None and arrives >= beat:
                         break                     # can't beat a train already found
-                    if station_id in (origin_id, destination_id) or (
-                            station_id not in feeders and station_id not in self.hubs):
+                    if station_id in (origin_id, destination_id):
                         continue
-                    # The onward ride: one train, or (at a hub, where city trains do
-                    # this) one train that changes number on the way.
-                    onward = [(leg,) for leg in self._legs(station_id, destination_id,
-                                                           arrives, 90, 8,
-                                                           include_replacement)]
-                    if station_id in self.hubs:
-                        onward += self._through(station_id, destination_id, arrives,
-                                                90, 4, include_replacement)
+                    # Change here, or walk to a place nearby (a tram stop beside a
+                    # station) and change there.
+                    vias = [(v, w) for v, w in [(station_id, 0)] + self.walks(station_id)
+                            if v != destination_id and (v in feeders or v in self.hubs)]
+                    onward = []
+                    for via, walk in vias:
+                        ready = arrives + timedelta(seconds=walk)
+                        # The onward ride: one train, or (at a hub, where city trains
+                        # do this) one train that changes number on the way.
+                        onward += [(leg,) for leg in onward_from(via, ready)]
+                        if via in self.hubs:
+                            onward += self._through(via, destination_id, ready, 90, 4,
+                                                    include_replacement)
                     if not onward:
                         continue
                     leg1 = next((leg for leg in self._legs(origin_id, station_id, leaves, 0,

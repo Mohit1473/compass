@@ -7,7 +7,7 @@ from pathlib import Path
 from unittest import mock
 
 from compass import build as build_cli
-from tests.fixtures import build_vline_zip, build_zip
+from tests.fixtures import build_tram_zip, build_vline_zip, build_zip
 
 
 class BuildCliTests(unittest.TestCase):
@@ -40,10 +40,11 @@ class BuildCliTests(unittest.TestCase):
         with zipfile.ZipFile(whole, "w") as z:
             z.write(self.tmp / "gtfs" / "2" / "google_transit.zip", "2/google_transit.zip")
             z.write(self.tmp / "gtfs" / "1" / "google_transit.zip", "1/google_transit.zip")
-            z.writestr("3/google_transit.zip", b"trams, not wanted")
+            z.write(build_tram_zip(self.tmp / "tram.zip"), "3/google_transit.zip")
+            z.writestr("4/google_transit.zip", b"buses, not wanted")
         return whole
 
-    def test_download_keeps_only_metro_and_vline(self):
+    def test_download_keeps_trains_and_trams(self):
         whole = self._whole_download()
 
         class Response(io.BytesIO):
@@ -57,8 +58,8 @@ class BuildCliTests(unittest.TestCase):
         target.mkdir()
         with mock.patch("urllib.request.urlopen", return_value=Response(whole.read_bytes())):
             build_cli.download(target)
-        self.assertEqual(sorted(p.name for p in target.iterdir()), ["1", "2"])
-        self.assertEqual([z.parent.name for z in build_cli.find_zips(target)], ["2", "1"])
+        self.assertEqual(sorted(p.name for p in target.iterdir()), ["1", "2", "3"])
+        self.assertEqual([z.parent.name for z in build_cli.find_zips(target)], ["2", "1", "3"])
 
     def test_download_must_be_https(self):
         with self.assertRaises(ValueError):

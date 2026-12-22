@@ -1,16 +1,17 @@
 """Build the timetable database from Victoria's GTFS download.
 
-    python -m compass.build D:\\gtfs                       # Metro + V/Line (folders 2 and 1)
+    python -m compass.build D:\\gtfs                       # Metro, V/Line, trams (folders 2, 1, 3)
     python -m compass.build path\\to\\google_transit.zip ...  # or name the zips yourself
     python -m compass.build --download                     # fetch PTV's download first (servers)
 
-The PTV download has one folder per network: "2" is Metro Trains and "1" is V/Line.
-Given the download folder, Compass builds both into one timetable so trips can
-change between them. The timetable covers a few months at a time, so rebuild it
-when a new download comes out.
+The PTV download has one folder per network: "2" is Metro Trains, "1" is V/Line and
+"3" is Melbourne's trams. Given the download folder, Compass builds all three into one
+timetable so trips can change between them. Days already past and days more than six
+weeks ahead are left out, so rebuild weekly, when a new download comes out.
 """
 import os
 import re
+from datetime import date, timedelta
 import shutil
 import sys
 import tempfile
@@ -28,7 +29,7 @@ GTFS_URL = "https://data.ptv.vic.gov.au/downloads/gtfs.zip"
 
 # Folder in the PTV download -> network. Metro first: where a station appears in
 # both, its Metro name and platforms are kept.
-FOLDERS = (("2", "Metro"), ("1", "V/Line"))
+FOLDERS = (("2", "Metro"), ("1", "V/Line"), ("3", "Tram"))
 
 
 def find_zips(arg):
@@ -40,6 +41,10 @@ def find_zips(arg):
     return [path]
 
 
+# PTV's download can run months ahead; six weeks is plenty for planning and keeps the
+# timetable small enough for a free server. Rebuild (or redeploy) weekly.
+KEEP_DAYS = 42
+
 def download(folder, url=None):
     """Fetch the GTFS download into `folder`, keeping only the Metro and V/Line zips
     (folders 2 and 1). Returns the folder, laid out like the unzipped download."""
@@ -47,6 +52,7 @@ def download(folder, url=None):
     if not url.startswith("https://"):
         raise ValueError("the GTFS download must come over HTTPS")
     folder = Path(folder)
+    folder.mkdir(parents=True, exist_ok=True)
     whole = folder / "gtfs.zip"
     req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
     with urllib.request.urlopen(req, timeout=600) as resp:  # nosec B310  # https only, checked above
@@ -83,7 +89,8 @@ def main(argv=None):
     if missing:
         print(f"Not found: {', '.join(str(m) for m in missing)}")
         return 1
-    summary = build(zips, timetable_path())
+    since = date.today() - timedelta(days=1)
+    summary = build(zips, timetable_path(), since=since, until=since + timedelta(days=KEEP_DAYS))
     print(f"Built {timetable_path()} ({summary['networks']})")
     print(f"  {summary['stations']} stations, {summary['trips']:,} trips, "
           f"{summary['stop_times']:,} stop times")

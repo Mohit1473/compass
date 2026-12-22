@@ -27,6 +27,9 @@ DEADLINE_STEPS = (timedelta(minutes=30), timedelta(minutes=75), timedelta(hours=
                   timedelta(hours=4))
 # The live feed only covers trains running now or soon; further ahead, live status
 # would just say "no update" for every train.
+TRAM_STOP_NEAR_KM = 1.0     # tram stops this close to a suburb's centre are mentioned
+TRAM_STOP_USE_KM = 0.8      # ...and one is used instead of a station further than
+STATION_FAR_KM = 1.5        # this from the suburb's centre
 DEADLINE_PAGES = 6        # extra searches to reach a deadline on busy lines
 LIVE_WINDOW = timedelta(minutes=90)
 
@@ -48,6 +51,12 @@ def late_words(seconds):
         return "no live update yet"
     m = round(seconds / 60)
     return "on time" if m == 0 else (f"{m} min late" if m > 0 else f"{-m} min early")
+
+
+def _km(distance_text):
+    """'about 1.4 km in a straight line' -> 1.4"""
+    m = re.search(r"(\d+(?:\.\d+)?)\s*km", distance_text or "")
+    return float(m[1]) if m else float("inf")
 
 
 def _text_arg(value, name):
@@ -79,15 +88,17 @@ class Tools:
     # -- the declarations the model sees
     DECLARATIONS = [
         {"name": "find_station",
-         "description": "Look up a Metro or V/Line train station by what the user typed "
-                        "(nicknames and typos are fine). Use when unsure which station they mean.",
+         "description": "Look up a Metro or V/Line train station or a Melbourne tram stop "
+                        "by what the user typed (nicknames and typos are fine). Use when "
+                        "unsure which place they mean.",
          "parameters": {"type": "object", "properties": {
              "name": {"type": "string", "description": "What the user called the station"}},
              "required": ["name"]}},
         {"name": "plan_trip",
-         "description": "Train options between two stations (a suburb without a station is "
-                        "planned from its nearest station), with platforms, changes, live "
-                        "delays and how often each option has been late. With arrive_by and no "
+         "description": "Train and tram options between two stations or tram stops (a "
+                        "suburb without a station is planned from its nearest station), with "
+                        "platforms, changes, short walks between stops, live delays and how "
+                        "often each option has been late. With arrive_by and no "
                         "leave_after it shows the trains before the deadline and the latest "
                         "one that makes it; it also gives the chance of arriving in time.",
          "parameters": {"type": "object", "properties": {
@@ -97,25 +108,26 @@ class Tools:
              "arrive_by": {"type": "string", "description": "HH:MM, 24-hour"}},
              "required": ["origin", "destination"]}},
         {"name": "next_departures",
-         "description": "The next trains leaving a station, optionally on one line, with "
-                        "platforms and live delays.",
+         "description": "The next trains or trams leaving a station or tram stop, "
+                        "optionally on one train line or tram route, with platforms and live "
+                        "delays.",
          "parameters": {"type": "object", "properties": {
              "station": {"type": "string"},
-             "line": {"type": "string", "description": "e.g. Belgrave, Geelong"},
+             "line": {"type": "string", "description": "e.g. Belgrave, Geelong, Route 96"},
              "after": {"type": "string", "description": "HH:MM, 24-hour; default now"}},
              "required": ["station"]}},
         {"name": "nearest_stations",
          "description": "The train stations nearest to a Victorian suburb or town (for "
                         "'I live in Point Cook' or a place without a station), with "
-                        "straight-line distances and lines.",
+                        "straight-line distances and lines, plus tram stops within 1 km.",
          "parameters": {"type": "object", "properties": {
              "place": {"type": "string", "description": "Suburb or town name"}},
              "required": ["place"]}},
         {"name": "line_status",
-         "description": "How a line is running right now: trains, delays, cancellations and "
-                        "service alerts.",
+         "description": "How a train line or tram route is running right now: services, "
+                        "delays, cancellations and service alerts.",
          "parameters": {"type": "object", "properties": {
-             "line": {"type": "string", "description": "e.g. Frankston, Ballarat"}},
+             "line": {"type": "string", "description": "e.g. Frankston, Ballarat, Route 96"}},
              "required": ["line"]}},
     ]
 
@@ -160,8 +172,12 @@ class Tools:
             for _ in range(DEADLINE_PAGES):
                 if not journeys or journeys[-1].arrives > deadline:
                     break
-                more = self.tt.journeys(origin_id, destination_id,
-                                        journeys[-1].departs + timedelta(minutes=1), limit=12)
+                # Skip ahead: nothing leaving earlier than (deadline - quickest trip)
+                # can be the latest that makes it, so frequent trams don't need paging.
+                quick = min(j.arrives - j.departs for j in journeys)
+                start = max(journeys[-1].departs + timedelta(minutes=1),
+                            deadline - quick - timedelta(minutes=10))
+                more = self.tt.journeys(origin_id, destination_id, start, limit=12)
                 if not more:
                     break
                 journeys = sorted({(j.departs, j.arrives, j.changes): j
@@ -180,10 +196,22 @@ class Tools:
         nearest station, with a note added to `notes` saying so."""
         text = _text_arg(text, "station")
         matches = self.tt.find_station(text)
+        # A weak tram-stop match ("St Kilda" in "St Kilda Junction/St Kilda Rd #30") loses
+        # to a suburb of that name: the suburb's nearest station or tram stop is used.
+        if matches and matches[0][1] < 0.8 and matches[0][0].mode == "tram" and self._near(text):
+            matches = []
         if not matches:
             near = self._near(text)
             if len(near) == 1 and notes is not None:
                 first, *others = near[0]["nearest_stations"]
+                tram = (near[0].get("nearest_tram_stops") or [None])[0]
+                if tram and _km(tram["distance"]) <= TRAM_STOP_USE_KM \
+                        and _km(first["distance"]) > STATION_FAR_KM:
+                    notes.append(
+                        f"{near[0]['place']} has no train station nearby, so this uses the "
+                        f"nearest tram stop, {tram['stop']} ({tram['distance']}); the nearest "
+                        f"station is {first['station']} ({first['distance']})")
+                    return self.tt.find_station(tram["stop"])[0][0]
                 station = self.tt.find_station(first["station"])[0][0]
                 notes.append(
                     f"{near[0]['place']} has no train station, so this uses the nearest, "
@@ -194,8 +222,9 @@ class Tools:
             if near:
                 raise ToolError(f"'{text}' has no train station. {self._near_text(text)} Ask "
                                 "the user which place or station they mean.")
-            raise ToolError(f"'{text}' isn't a Metro or V/Line train station. Compass covers "
-                            "trains only (no trams or buses); try the nearest train station.")
+            raise ToolError(f"'{text}' isn't a Metro or V/Line station or a tram stop. Compass "
+                            "covers trains and trams (no buses); try the nearest station or "
+                            "tram stop.")
         best, score = matches[0]
         close = [s.name for s, sc in matches[1:3] if sc >= score - 0.05]
         if close and score < 1.0:
@@ -245,6 +274,7 @@ class Tools:
 
     def _leg(self, leg, status=None):
         out = {"line": leg.line + (" (V/Line)" if leg.network == "V/Line" else ""),
+               **({"mode": "tram"} if leg.network == "Tram" else {}),
                "towards": leg.headsign or leg.to_station,
                "from": leg.from_station, "departs": hhmm(leg.departs),
                "to": leg.to_station, "arrives": hhmm(leg.arrives)}
@@ -265,17 +295,27 @@ class Tools:
 
     # -- the tools
     def _near(self, text, n=3):
-        """[{'place', 'stations': [...]}] for a suburb name, or [] if unknown."""
+        """[{'place', 'nearest_stations': [...], 'nearest_tram_stops': [...]}] for a
+        suburb name, or [] if unknown. Tram stops are listed only within 1 km."""
         if self.suburbs is None:
             return []
         out = []
         for suburb, area, lat, lon in self.suburbs.find(text)[:3]:
-            out.append({
+            place = {
                 "place": suburb + (f" (near {area})" if area else ""),
                 "nearest_stations": [
                     {"station": st.name, "distance": f"about {km:.1f} km in a straight line",
                      "lines": ", ".join(self.tt.lines_at(st.station_id)[:5])}
-                    for st, km in self.suburbs.nearest_stations(self.tt, lat, lon, n)]})
+                    for st, km in self.suburbs.nearest_stations(self.tt, lat, lon, n)]}
+            trams = [(st, km) for st, km in
+                     self.suburbs.nearest_stations(self.tt, lat, lon, 2, mode="tram")
+                     if km <= TRAM_STOP_NEAR_KM]
+            if trams:
+                place["nearest_tram_stops"] = [
+                    {"stop": st.name, "distance": f"about {km:.1f} km in a straight line",
+                     "routes": ", ".join(self.tt.lines_at(st.station_id)[:5])}
+                    for st, km in trams]
+            out.append(place)
         return out
 
     def _near_text(self, text):
@@ -347,8 +387,8 @@ class Tools:
         else:
             trips, live_note = {}, None
         if live_note is None and journeys and not any(j.departs <= soon for j in journeys):
-            live_note = "these trains are more than 90 minutes away, so times are from the " \
-                        "timetable (live data covers trains running now)"
+            live_note = "these services are more than 90 minutes away, so times are from " \
+                        "the timetable (live data covers services running now)"
         options = []
         for j in journeys:
             status = journey_status(j, trips, self.tt) if trips and j.departs <= soon else None
@@ -368,15 +408,30 @@ class Tools:
                                         "stay on")
                 if legs:
                     # A real change: say so plainly, so it can't be told as "stay on".
-                    item["change_here"] = (
-                        f"get off and change trains at {leg.from_station}, "
-                        f"{minutes((leg.departs - j.legs[i - 1].arrives).total_seconds())} "
-                        "to change")
+                    prev = j.legs[i - 1]
+                    gap = minutes((leg.departs - prev.arrives).total_seconds())
+                    vehicles = "trains" if prev.network != "Tram" and leg.network != "Tram" \
+                        else "trams" if prev.network == leg.network == "Tram" else ""
+                    if prev.to_station_id != leg.from_station_id:
+                        walk = self.tt.walk_seconds(prev.to_station_id, leg.from_station_id) or 0
+                        item["change_here"] = (
+                            f"get off at {prev.to_station}, walk about {minutes(walk)} to "
+                            f"{leg.from_station} and change there, {gap} to change")
+                    else:
+                        item["change_here"] = (
+                            f"get off and change {vehicles + ' ' if vehicles else ''}at "
+                            f"{leg.from_station}, {gap} to change")
                 legs.append(item)
                 i = end + 1
             option = {"departs": hhmm(j.departs), "arrives": hhmm(j.arrives),
                       "duration": minutes((j.arrives - j.departs).total_seconds()),
                       "changes": len(legs) - 1, "legs": legs}
+            if j.walk_before:
+                option["walk_first"] = (f"walk about {minutes(j.walk_before[2])} from "
+                                        f"{o.name} to {j.legs[0].from_station}")
+            if j.walk_after:
+                option["walk_last"] = (f"walk about {minutes(j.walk_after[2])} from "
+                                       f"{j.legs[-1].to_station} to {d.name}")
             option.update(self._history(j.legs[-1], deadline))
             if deadline is not None:
                 if j.arrives > deadline:
@@ -396,11 +451,11 @@ class Tools:
             if in_time:
                 result["latest_train_that_makes_it"] = in_time[-1]["departs"]
             else:
-                result["note_deadline"] = "no train found that arrives in time"
+                result["note_deadline"] = "no train or tram found that arrives in time"
         if notes:
             result["station_notes"] = notes
         if not options:
-            result["note"] = "no trains found in the next two hours"
+            result["note"] = "no trains or trams found in the next two hours"
         if live_note:
             result["live_note"] = live_note
         if not self.tt.covers(when.date()):
@@ -434,7 +489,8 @@ class Tools:
                     delay = trip.delay_at(self.tt.stop_ids(s.station_id), leg.from_seq)
                     item["live"] = f"departs {late_words(delay)}"
             items.append(item)
-        result = {"station": s.name, "after": hhmm(when), "departures": items}
+        result = {"station": s.name, "after": hhmm(when), "departures": items,
+                  **({"mode": "tram"} if self.tt.station_mode(s.station_id) == "tram" else {})}
         if notes:
             result["station_notes"] = notes
         if line:
@@ -450,10 +506,13 @@ class Tools:
         lines = self._lines or self.tt.lines()
         self._lines = lines
         key = re.sub(r"\s+line$", "", text.strip(), flags=re.I).lower()
+        tram = re.fullmatch(r"(?:route|tram|tram route|number|no\.?)?\s*(\d{1,3}[a-z]?)", key)
+        if tram:
+            key = f"route {tram[1]}"
         for name in lines:
             if name.lower() == key:
                 return name
-        raise ToolError(f"there is no train line called '{text}'. Lines: "
+        raise ToolError(f"there is no train line or tram route called '{text}'. Lines: "
                         + ", ".join(sorted(lines)))
 
     def line_status(self, line):

@@ -328,7 +328,7 @@ class NetworkFeedTests(unittest.TestCase):
 
     def test_unknown_network_refused(self):
         with self.assertRaises(ValueError):
-            LiveFeed(KEY, network="Tram")
+            LiveFeed(KEY, network="Bus")
 
     def test_both_networks_merged_and_one_failure_reported(self):
         from compass.live import LiveNetworks
@@ -365,5 +365,5 @@ class NetworkFeedTests(unittest.TestCase):
             urls.append(url)
             return fetch(url)
         found, _, _ = LiveNetworks(KEY, fetch=logged).alerts()
-        self.assertEqual([a.network for a in found], ["Metro"])
+        self.assertEqual([a.network for a in found], ["Metro", "Tram"])   # V/Line has none
         self.assertFalse(any("/vline/" in u for u in urls))   # V/Line has no alerts feed

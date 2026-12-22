@@ -18,8 +18,9 @@ are entered in Render's dashboard, never stored in the repository.
    site is live at `https://compass-xxxx.onrender.com` (Render shows the address).
 
 Every push to `main` redeploys automatically, which also refreshes the timetable. PTV
-publishes a new timetable weekly; **Manual Deploy → Deploy latest commit** rebuilds it
-without a code change.
+publishes a new timetable weekly and Compass keeps six weeks of it, so redeploy at least
+every few weeks: **Manual Deploy → Deploy latest commit** rebuilds it without a code
+change.
 
 **What to expect on the free plan:** the service sleeps after 15 minutes without
 visitors and takes about a minute to wake; it has 512 MB of memory and a tenth of a CPU,
