@@ -289,6 +289,42 @@ class TestGeminiClient(unittest.TestCase):
             client.generate("s", [], [])
         self.assertEqual(len(client.switched), Gemini.MAX_SWITCHES)
 
+    def test_lite_is_the_backup_after_its_full_model(self):
+        from compass.agent.llm import rank_models
+        self.assertEqual(rank_models(["gemini-2.5-flash", "gemini-3.5-flash-lite",
+                                      "gemini-3-flash", "gemini-3.5-flash"]),
+                         ["gemini-3.5-flash", "gemini-3.5-flash-lite", "gemini-3-flash",
+                          "gemini-2.5-flash"])
+
+    def test_slow_or_retired_models_are_left_at_once(self):
+        names = ("gemini-3.8-flash", "gemini-3.8-flash-lite", "gemini-3.7-flash",
+                 "gemini-3.6-flash", "gemini-3.5-flash")
+        listing = {"models": [{"name": f"models/{n}", "supportedGenerationMethods":
+                               ["generateContent"]} for n in names]}
+        tried, naps = [], []
+        def fetch(method, url, body=None):
+            if method == "GET":
+                return listing
+            model = url.split("/models/")[1].split(":")[0]
+            tried.append(model)
+            if model == "gemini-3.8-flash":
+                raise LLMError("couldn't reach Gemini (TimeoutError)", busy=True, move_on=True)
+            if model == "gemini-3.8-flash-lite":
+                raise LLMError("Gemini is overloaded right now", busy=True)
+            if model in ("gemini-3.7-flash", "gemini-3.6-flash"):
+                raise LLMError(f"Gemini model {model} isn't available to this key",
+                               busy=True, move_on=True)
+            return {"candidates": [{"content": {"parts": [{"text": "ready"}]}}]}
+        client = Gemini("K", None, fetch, sleep=naps.append)
+        self.assertEqual(client.generate("s", [], []), [{"text": "ready"}])
+        # The slow one once (no second minute-long wait), the overloaded Lite twice, the
+        # retired ones once each and not counted, so the limit of 2 switches still
+        # reaches a model that answers.
+        self.assertEqual(tried, ["gemini-3.8-flash", "gemini-3.8-flash-lite",
+                                 "gemini-3.8-flash-lite", "gemini-3.7-flash",
+                                 "gemini-3.6-flash", "gemini-3.5-flash"])
+        self.assertEqual(naps, [Gemini.RETRY_PAUSE])
+
     def test_non_busy_errors_do_not_switch(self):
         def fetch(method, url, body=None):
             raise LLMError("Gemini refused the key")

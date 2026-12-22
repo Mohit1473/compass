@@ -16,29 +16,32 @@ import urllib.request
 
 API = "https://generativelanguage.googleapis.com/v1beta"
 USER_AGENT = "Compass/0.1 (+https://github.com/Mohit1473/compass)"
-SKIP_WORDS = ("lite", "image", "tts", "audio", "live", "embedding", "exp", "vision",
+SKIP_WORDS = ("image", "tts", "audio", "live", "embedding", "exp", "vision",
               "thinking", "computer", "robotics", "native")
 
 
 class LLMError(Exception):
     """The model couldn't answer. `busy` is True for rate limits and overload."""
 
-    def __init__(self, message, busy=False, retry=False):
+    def __init__(self, message, busy=False, retry=False, move_on=False):
         super().__init__(message)
         self.busy = busy
         self.retry = retry          # worth one more try with the same provider
+        self.move_on = move_on      # don't wait for this model: try the next one now
 
 
 def rank_models(names):
-    """General-purpose Flash models, best first: newest version, stable before preview."""
+    """General-purpose Flash models, best first: newest version, full before Lite, stable
+    before preview. Lite comes right after its full model: lighter, usually less busy,
+    and what Google recommends when an older Flash is retired."""
     def version(name):
         m = re.search(r"gemini-(\d+(?:\.\d+)?)", name)
         return float(m[1]) if m else 0.0
 
     flash = [n.removeprefix("models/") for n in names if "flash" in n
              and re.search(r"gemini-\d", n) and not any(w in n for w in SKIP_WORDS)]
-    return sorted(set(flash), key=lambda n: (version(n), "preview" not in n, -len(n)),
-                  reverse=True)
+    return sorted(set(flash), key=lambda n: (version(n), "lite" not in n, "preview" not in n,
+                                             -len(n)), reverse=True)
 
 
 def pick_model(names):
@@ -98,10 +101,13 @@ class Gemini:
                 raise LLMError("Gemini refused the key (check GEMINI_API_KEY)")
             if e.code == 404:
                 raise LLMError(f"Gemini model {self.model} isn't available to this key"
-                               + (f" ({detail})" if detail else ""), busy=True)
+                               + (f" ({detail})" if detail else ""), busy=True, move_on=True)
             raise LLMError(f"Gemini returned HTTP {e.code}" + (f": {detail}" if detail else ""))
         except (urllib.error.URLError, TimeoutError) as e:
-            raise LLMError(f"couldn't reach Gemini ({type(e).__name__})", busy=True)
+            # A model that doesn't answer in time is overloaded: waiting for it again
+            # would keep the visitor waiting another minute, so try the next one.
+            raise LLMError(f"couldn't reach Gemini ({type(e).__name__})", busy=True,
+                           move_on=True)
         except json.JSONDecodeError:
             raise LLMError("Gemini sent a reply that isn't JSON")
 
@@ -132,7 +138,9 @@ class Gemini:
 
     def generate(self, system, contents, declarations, temperature=0.2):
         """One answer from the model, switching to the next-best Flash model (up to
-        MAX_SWITCHES times) when one is overloaded or out of free quota."""
+        MAX_SWITCHES times) when one is overloaded or out of free quota. A model that is
+        retired for this key, or doesn't answer in time, is left at once; a retired one
+        doesn't count as a switch."""
         switches = 0
         while True:
             for attempt in range(self.RETRIES + 1):
@@ -142,12 +150,16 @@ class Gemini:
                     if not e.busy:
                         raise
                     error = e
+                    if e.move_on:
+                        break
                     if attempt < self.RETRIES:
                         self.retried += 1
                         self._sleep(self.RETRY_PAUSE * 3 ** attempt)     # 5 s, 15 s, 45 s
-            if switches >= self.MAX_SWITCHES or not self._next_model():
+            retired = "isn't available" in str(error)
+            if (switches >= self.MAX_SWITCHES and not retired) or not self._next_model():
                 raise error
-            switches += 1
+            if not retired:
+                switches += 1
 
     def plain(self, contents):
         """The simplest possible request (no tools, no settings), for diagnosing."""

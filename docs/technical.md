@@ -168,6 +168,10 @@ python -m compass.web            # then open http://localhost:8000
   it is busy or out of free quota, the same question goes to Gemini Flash (and Compass
   stays with Gemini for that conversation). Groq came first after testing: replies in
   about a second, where Gemini's free tier took 5–67 s and was often overloaded.
+  Compass picks the newest Gemini Flash the key offers, with its Lite version as the
+  first backup, then older ones; a model that doesn't answer within 30 s is left at once,
+  and one Google has retired for new keys (2.5 Flash, since 2026) is skipped without
+  counting against the limit of two switches. `GEMINI_MODEL` pins a model.
   Compass keeps the conversation in one internal shape and converts it for each provider (Gemini's format, or the "chat completions" format
   with tool-call ids used by Groq and Mistral), so a chat can switch providers mid-way.
   Mistral is supported too, but since November 2026 its free plan has no API access
