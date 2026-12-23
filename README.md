@@ -87,11 +87,7 @@ flowchart LR
 
 ## See it in action
 
-<p align="center"><img src="docs/screenshots/web-tram.png" width="420" alt="A train and tram trip: Belgrave line to Melbourne Central, a 3-minute walk, then tram 5 to Melbourne University"></p>
-
-| From your location | Tram departures |
-|---|---|
-| ![Use my location on a phone: from near Glenferrie to Flinders Street, starting at Glenferrie station with the walk](docs/screenshots/web-phone-location.png) | ![Next trams from Melbourne University on a phone](docs/screenshots/web-phone-departures.png) |
+<p align="center"><img src="docs/screenshots/web-phone-location.png" width="320" alt="Use my location on a phone: from near Glenferrie to Flinders Street by 9am, starting at Glenferrie station with the walk, and the latest train that makes it"></p>
 
 To run it yourself, every command is in the [technical reference](docs/technical.md).
 
