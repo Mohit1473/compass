@@ -220,6 +220,10 @@
     b.addEventListener("focus", () => suggest(b));
     b.addEventListener("blur", () => setTimeout(() => { if (field === b) closeList(); }, 100));
     b.addEventListener("keydown", (e) => {
+      if (e.key === "Escape") {               // also stops suggestions still on their way
+        clearTimeout(timer);
+        if (lookup) lookup.abort();
+      }
       if (list.hidden || field !== b) return;
       if (e.key === "ArrowDown") { e.preventDefault(); highlight((active + 1) % options.length); }
       else if (e.key === "ArrowUp") { e.preventDefault(); highlight(active <= 0 ? options.length - 1 : active - 1); }
