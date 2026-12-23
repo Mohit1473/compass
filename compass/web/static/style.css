@@ -194,6 +194,55 @@ body::before { content: ""; position: fixed; inset: -50%; z-index: -1;
   padding: 0 1.25rem; cursor: pointer; }
 .composer button:disabled { opacity: .55; cursor: progress; }
 
+/* -- plan a trip: From and To, like a maps app */
+.modes { display: inline-flex; border: 1px solid var(--rule); border-radius: 999px;
+  background: var(--paper); padding: 2px; }
+.mode { font: 600 .875rem var(--sans); color: var(--slate); background: none; border: 0;
+  border-radius: 999px; padding: .25rem .8rem; cursor: pointer; }
+.mode[aria-pressed="true"] { background: var(--bluestone); color: var(--paper); }
+.trip { position: relative; width: 100%; max-width: var(--measure); margin: 0 auto;
+  padding: .5rem 1.25rem 1rem; }
+.trip[hidden], .composer[hidden] { display: none; }
+.ends { display: grid; grid-template-columns: 1fr auto; column-gap: .5rem; row-gap: .5rem;
+  align-items: center; }
+.end { grid-column: 1; display: grid; grid-template-columns: 1.6rem 1fr; align-items: center;
+  position: relative; }
+.end.start::after { content: ""; position: absolute; left: calc(.8rem - 1.5px); top: 2.05rem;
+  height: 1.1rem; border-left: 3px dotted var(--slate); }
+.mark { width: 1.25rem; height: 1.25rem; fill: none; stroke: var(--bluestone); stroke-width: 2.4; }
+.finish .mark { stroke: var(--late); }
+.field { font: inherit; color: inherit; background: var(--paper); border: 1px solid var(--slate);
+  border-radius: 8px; padding: .55rem .75rem; min-height: 2.75rem; width: 100%; }
+.field::placeholder { color: var(--slate); }
+.field:focus-visible { outline: none; border: 2px solid var(--bluestone);
+  padding: calc(.55rem - 1px) calc(.75rem - 1px); box-shadow: 0 0 0 3px rgba(35, 41, 47, .12); }
+.swap { grid-column: 2; grid-row: 1 / span 2; width: 2.5rem; height: 2.5rem; border-radius: 50%;
+  background: none; border: 0; color: var(--bluestone); cursor: pointer; display: grid;
+  place-items: center; }
+.swap:hover { background: var(--paper); }
+.swap svg { width: 1.4rem; height: 1.4rem; fill: none; stroke: currentColor; stroke-width: 2.2;
+  stroke-linecap: round; stroke-linejoin: round; }
+.when { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; margin: .6rem 0 0 1.6rem; }
+.when select, .when input { font: inherit; font-size: .9375rem; color: inherit; background: var(--paper);
+  border: 1px solid var(--rule); border-radius: 6px; padding: .35rem .5rem; min-height: 2.4rem; }
+.when [hidden] { display: none; }
+.trip-note { font-size: .8125rem; color: var(--late); flex: 1 1 8rem; }
+#go { margin-left: auto; font: 700 1rem var(--sans); background: var(--bluestone); color: var(--paper);
+  border: 2px solid var(--bluestone); border-radius: 4px; padding: .45rem 1.4rem; cursor: pointer; }
+#go:disabled { opacity: .55; cursor: progress; }
+.suggestions { position: absolute; left: 1.25rem; right: 1.25rem; bottom: calc(100% + .25rem);
+  margin: 0; padding: .25rem 0; list-style: none; background: var(--paper);
+  border: 1px solid var(--rule); border-radius: 8px; box-shadow: 0 -6px 20px rgba(35, 41, 47, .12);
+  max-height: 18rem; overflow-y: auto; z-index: 3; }
+.suggestions[hidden] { display: none; }
+.suggestions li { display: grid; grid-template-columns: 1.6rem 1fr; align-items: center;
+  padding: .5rem .75rem; cursor: pointer; }
+.suggestions li[aria-selected="true"], .suggestions li:hover { background: var(--concrete); }
+.suggestions .name { font-weight: 600; }
+.suggestions .kind { grid-column: 2; font-size: .8125rem; color: var(--slate); }
+.suggestions .icon { grid-row: 1 / span 2; width: 1.1rem; height: 1.1rem; fill: none;
+  stroke: var(--slate); stroke-width: 2.2; }
+
 @media (max-width: 34rem) {
   .masthead { padding-top: 1.5rem; }
   .masthead h1 { font-size: 2.25rem; }

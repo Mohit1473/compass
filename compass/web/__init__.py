@@ -4,8 +4,9 @@
     python -m compass.web --host 0.0.0.0 --port 7860   # when hosting
 
 POST /api/ask {"question": "...", "session": "..."} returns the answer text, who
-answered it, and journey cards built from the tool results. GET /api/health says
-what is switched on. Everything else is a fixed list of static files.
+answered it, and journey cards built from the tool results. GET /api/places?q=rich
+suggests stations, tram stops and suburbs for the From and To boxes. GET /api/health
+says what is switched on. Everything else is a fixed list of static files.
 
 Each visitor gets their own conversation (an Agent with memory), kept for
 SESSION_MINUTES. The timetable, live feeds and the AI client are shared.
@@ -31,6 +32,9 @@ MAX_SESSIONS = 300
 PER_VISITOR = 12               # questions...
 PER_VISITOR_WINDOW = 10 * 60   # ...per 10 minutes
 AI_PER_MINUTE = 2              # questions the AI answers per minute, all visitors together
+SUGGEST_PER_VISITOR = 400      # search-box lookups (one per pause in typing)...
+SUGGEST_WINDOW = 10 * 60       # ...per 10 minutes
+SUGGESTIONS = 6
 MAX_BODY = 4096                # bytes in a request
 SESSION_ID = re.compile(r"^[A-Za-z0-9_-]{16,64}$")
 
@@ -235,6 +239,7 @@ class App:
         self.sessions = Sessions(lambda: Agent(tools, llm, budget=AI_BUDGET), clock=clock)
         self.visitors = Limiter(PER_VISITOR, PER_VISITOR_WINDOW, clock=clock)
         self.ai = Limiter(AI_PER_MINUTE, 60, clock=clock)
+        self.lookups = Limiter(SUGGEST_PER_VISITOR, SUGGEST_WINDOW, clock=clock)
         # One question at a time: the timetable's database connection is shared, and a
         # demo's traffic fits easily (Groq answers in a second or two).
         self.lock = threading.Lock()
@@ -248,6 +253,35 @@ class App:
     def lines(self):
         """The colour key: which colour is which line, in words."""
         return Reply(200, {"groups": self.key})
+
+    def places(self, visitor, text):
+        """Suggestions for the From and To boxes: train stations, then suburbs, then
+        tram stops, best match first. In memory only (no database, no AI), so it never
+        waits for a question being answered."""
+        if not isinstance(text, str) or len(text) > 60:
+            return Reply(400, {"error": "Type a shorter place name."})
+        if not self.lookups.allow(visitor):
+            return Reply(429, {"error": "Too many lookups: try again in a few minutes."})
+        found, seen = [], set()
+        for station, rank in self.tools.tt.suggest(text, limit=SUGGESTIONS * 2):
+            name = re.sub(r" #[A-Za-z]?\d+[A-Za-z]?$", "", station.name)
+            tram = station.mode == "tram"
+            found.append((rank, 2 if tram else 0, name, "Tram stop" if tram else "Station"))
+        suburbs = self.tools.suburbs
+        for name, _ in (suburbs.suggest(text, limit=3) if suburbs else []):
+            found.append((3 if _starts(name, text) else 2, 1, name, "Suburb"))
+        found.sort(key=lambda f: (-f[0], f[1], len(f[2]), f[2]))
+        places = []
+        for _, _, name, kind in found:
+            # A suburb with a station of the same name is the station; a tram stop on
+            # both sides of the road is one place.
+            if name.lower() in seen:
+                continue
+            seen.add(name.lower())
+            places.append({"name": name, "kind": kind})
+            if len(places) == SUGGESTIONS:
+                break
+        return Reply(200, {"places": places})
 
     def ask(self, visitor, payload):
         if not isinstance(payload, dict):
@@ -290,6 +324,10 @@ class App:
         if location_note:
             body["location_note"] = location_note
         return Reply(200, body)
+
+
+def _starts(name, text):
+    return name.lower().startswith(text.strip().lower())
 
 
 # PTV's colour for trams on its maps and signs: every route the same green, so a trip

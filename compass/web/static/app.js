@@ -23,14 +23,18 @@
       : here ? "Only for this conversation, never stored. Tap again to stop." : "";
   }
   hereButton.addEventListener("click", () => {
-    if (here) { here = null; showHere(""); return; }
+    if (here) {
+      here = null; showHere("");
+      if (fromBox.dataset.here) setFrom("");
+      return;
+    }
     if (!navigator.geolocation) { showHere("This browser can't share its location."); return; }
     showHere("Finding you…");
     navigator.geolocation.getCurrentPosition((pos) => {
       here = { lat: Math.round(pos.coords.latitude * 1000) / 1000,
                lon: Math.round(pos.coords.longitude * 1000) / 1000 };
       showHere();
-      box.focus();
+      if (tripMode()) { setFrom(YOUR_LOCATION); toBox.focus(); } else { box.focus(); }
     }, (err) => {
       here = null;
       showHere(err.code === 1 ? "Location is blocked: allow it for this site in your browser to use it."
@@ -38,6 +42,159 @@
     }, { enableHighAccuracy: true, timeout: 10000, maximumAge: 120000 });
   });
   let busy = false;
+
+  // -- Plan a trip: From and To boxes with suggestions, like a maps app. What they
+  // send is an ordinary question ("Deer Park to Richmond by 09:00 tomorrow"), so the
+  // same checks apply as to anything typed.
+  const YOUR_LOCATION = "Your location";
+  const trip = document.getElementById("trip");
+  const fromBox = document.getElementById("from");
+  const toBox = document.getElementById("to");
+  const list = document.getElementById("suggestions");
+  const whenBox = document.getElementById("when");
+  const timeBox = document.getElementById("time");
+  const dayBox = document.getElementById("day");
+  const tripNote = document.getElementById("trip-note");
+  const go = document.getElementById("go");
+  const modes = document.querySelectorAll(".mode");
+  function tripMode() { return !trip.hidden; }
+  function setMode(mode) {
+    modes.forEach((m) => m.setAttribute("aria-pressed", String(m.dataset.mode === mode)));
+    trip.hidden = mode !== "trip";
+    form.hidden = mode === "trip";
+    closeList();
+    if (mode === "trip") {
+      if (here && !fromBox.value) setFrom(YOUR_LOCATION);
+      (fromBox.value ? toBox : fromBox).focus();
+    } else { box.focus(); }
+  }
+  modes.forEach((m) => m.addEventListener("click", () => setMode(m.dataset.mode)));
+
+  function setFrom(value) {
+    fromBox.value = value;
+    if (value === YOUR_LOCATION) fromBox.dataset.here = "1"; else delete fromBox.dataset.here;
+  }
+
+  let field = null, options = [], active = -1, lookup = null, timer = null;
+  function closeList() {
+    list.hidden = true; list.replaceChildren(); options = []; active = -1;
+    [fromBox, toBox].forEach((b) => { b.setAttribute("aria-expanded", "false");
+      b.removeAttribute("aria-activedescendant"); });
+  }
+  function icon(kind) {
+    const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+    svg.setAttribute("viewBox", "0 0 24 24"); svg.setAttribute("class", "icon");
+    svg.setAttribute("aria-hidden", "true");
+    const shape = document.createElementNS("http://www.w3.org/2000/svg", "path");
+    shape.setAttribute("d", {
+      "Your location": "M12 3v3M12 18v3M3 12h3M18 12h3M12 8a4 4 0 1 0 0 8 4 4 0 0 0 0-8z",
+      "Station": "M7 4h10a2 2 0 0 1 2 2v8a3 3 0 0 1-3 3H8a3 3 0 0 1-3-3V6a2 2 0 0 1 2-2zM5 11h14M8 21l2-4M16 21l-2-4",
+      "Tram stop": "M8 3h8M12 3v3M7 6h10a2 2 0 0 1 2 2v7a3 3 0 0 1-3 3H8a3 3 0 0 1-3-3V8a2 2 0 0 1 2-2zM5 12h14M9 21l1-3M15 21l-1-3",
+      "Suburb": "M4 20V10l8-6 8 6v10h-5v-6H9v6z",
+    }[kind] || "M12 21s-6.5-6.1-6.5-11.2A6.5 6.5 0 0 1 18.5 9.8C18.5 14.9 12 21 12 21z");
+    svg.appendChild(shape);
+    return svg;
+  }
+  function showList(box, places) {
+    closeList();
+    if (!places.length || document.activeElement !== box) return;
+    field = box; options = places;
+    places.forEach((p, i) => {
+      const li = el("li");
+      li.id = `place-${i}`; li.setAttribute("role", "option"); li.setAttribute("aria-selected", "false");
+      li.appendChild(icon(p.kind));
+      li.appendChild(el("span", "name", p.name));
+      if (p.kind !== YOUR_LOCATION) li.appendChild(el("span", "kind", p.kind));
+      li.addEventListener("mousedown", (e) => { e.preventDefault(); pick(i); });
+      list.appendChild(li);
+    });
+    list.hidden = false;
+    box.setAttribute("aria-expanded", "true");
+  }
+  function highlight(i) {
+    active = i;
+    [...list.children].forEach((li, n) => li.setAttribute("aria-selected", String(n === i)));
+    if (i >= 0) { field.setAttribute("aria-activedescendant", `place-${i}`);
+      list.children[i].scrollIntoView({ block: "nearest" }); }
+  }
+  function pick(i) {
+    const place = options[i], box = field;
+    closeList();
+    if (!place) return;
+    tripNote.textContent = "";
+    if (place.kind === YOUR_LOCATION) {
+      setFrom(YOUR_LOCATION);
+      if (!here) { hereButton.click(); return; }
+    } else if (box === fromBox) { setFrom(place.name); } else { box.value = place.name; }
+    if (box === fromBox && !toBox.value) toBox.focus();
+    else if (box === toBox && !fromBox.value) fromBox.focus();
+    else go.focus();
+  }
+  async function suggest(box) {
+    const text = box.value.trim();
+    const mine = box === fromBox && (!text || YOUR_LOCATION.toLowerCase().startsWith(text.toLowerCase()))
+      ? [{ name: YOUR_LOCATION, kind: YOUR_LOCATION }] : [];
+    if (text.length < 2 || box.dataset.here) { showList(box, box.dataset.here ? [] : mine); return; }
+    if (lookup) lookup.abort();
+    lookup = new AbortController();
+    try {
+      const res = await fetch(`/api/places?q=${encodeURIComponent(text)}`, { signal: lookup.signal });
+      const data = res.ok ? await res.json() : {};
+      if (box.value.trim() === text) showList(box, mine.concat(data.places || []));
+    } catch (e) { /* a newer lookup replaced this one, or the network is down */ }
+  }
+  [fromBox, toBox].forEach((b) => {
+    b.addEventListener("input", () => {
+      if (b === fromBox && b.dataset.here) delete b.dataset.here;
+      clearTimeout(timer); timer = setTimeout(() => suggest(b), 150);
+    });
+    b.addEventListener("focus", () => suggest(b));
+    b.addEventListener("blur", () => setTimeout(() => { if (field === b) closeList(); }, 100));
+    b.addEventListener("keydown", (e) => {
+      if (list.hidden || field !== b) return;
+      if (e.key === "ArrowDown") { e.preventDefault(); highlight((active + 1) % options.length); }
+      else if (e.key === "ArrowUp") { e.preventDefault(); highlight(active <= 0 ? options.length - 1 : active - 1); }
+      else if (e.key === "Enter" && active >= 0) { e.preventDefault(); pick(active); }
+      else if (e.key === "Escape") { e.preventDefault(); closeList(); }
+    });
+  });
+  document.getElementById("swap").addEventListener("click", () => {
+    const from = fromBox.dataset.here ? YOUR_LOCATION : fromBox.value;
+    const to = toBox.value === YOUR_LOCATION ? "" : toBox.value;
+    setFrom(to); toBox.value = from === YOUR_LOCATION ? "" : from;
+    if (from === YOUR_LOCATION) tripNote.textContent = "Your location can only be where you start.";
+  });
+
+  function nextHalfHour() {
+    const t = new Date(Date.now() + 30 * 60000);
+    t.setMinutes(t.getMinutes() < 30 ? 30 : 60, 0, 0);
+    return `${String(t.getHours()).padStart(2, "0")}:${String(t.getMinutes()).padStart(2, "0")}`;
+  }
+  whenBox.addEventListener("change", () => {
+    const timed = whenBox.value !== "now";
+    timeBox.hidden = dayBox.hidden = !timed;
+    if (timed && !timeBox.value) timeBox.value = nextHalfHour();
+  });
+  trip.addEventListener("submit", (e) => {
+    e.preventDefault();
+    closeList();
+    const from = fromBox.value.trim(), to = toBox.value.trim();
+    if (!from || !to) {
+      tripNote.textContent = !from ? "Add where you're starting from." : "Add where you're going.";
+      (!from ? fromBox : toBox).focus();
+      return;
+    }
+    if (fromBox.dataset.here && !here) {
+      tripNote.textContent = "Allow your location first, or type where you're starting from.";
+      return;
+    }
+    tripNote.textContent = "";
+    let question = `${fromBox.dataset.here ? "my location" : from} to ${to}`;
+    if (whenBox.value !== "now" && timeBox.value) {
+      question += ` ${whenBox.value === "by" ? "by" : "at"} ${timeBox.value} ${dayBox.value}`;
+    }
+    ask(question, fromBox.dataset.here ? question.replace(/^my location/, YOUR_LOCATION) : question);
+  });
 
   function el(tag, cls, text) {
     const node = document.createElement(tag);
@@ -330,13 +487,13 @@
     node.scrollIntoView({ behavior: smooth ? "smooth" : "auto", block: "start" });
   }
 
-  async function ask(question) {
+  async function ask(question, shown) {
     if (busy || !question.trim()) return;
-    busy = true; send.disabled = true;
+    busy = true; send.disabled = true; go.disabled = true;
     const welcome = document.getElementById("welcome");
     if (welcome) welcome.remove();
     const mine = turn("you");
-    mine.appendChild(el("p", null, question));
+    mine.appendChild(el("p", null, shown || question));
     const reply = turn("compass");
     // Steps every answer goes through, shown while it's on its way.
     const waiting = el("p", "thinking", "Thinking");
@@ -369,7 +526,8 @@
       waiting.remove();
       reply.appendChild(el("p", "problem", "Couldn't reach Compass. Check your connection and try again."));
     } finally {
-      busy = false; send.disabled = false; box.focus();
+      busy = false; send.disabled = false; go.disabled = false;
+      if (!tripMode()) box.focus();
     }
   }
 

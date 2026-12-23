@@ -250,3 +250,25 @@ class Spelling(unittest.TestCase):
         self.assertEqual(_sounds("glenfery"), _sounds("Glenferrie"))
         self.assertEqual(_sounds("Rockbank"), _sounds("rokbank"))
         self.assertNotEqual(_sounds("Glenroy"), _sounds("Glenferrie"))
+
+
+class SearchBox(unittest.TestCase):
+    """Suggestions for the From and To boxes include tram stops, trains first."""
+
+    def test_trains_before_tram_stops(self):
+        found = [s.name for s, _ in TT.suggest("central")]
+        self.assertEqual(found[0], "Central")
+        self.assertIn("Central Station/Main St #1", found)
+
+    def test_a_street_finds_its_stops(self):
+        found = [s.name for s, _ in TT.suggest("main st")]
+        self.assertEqual(set(found), {"Central Station/Main St #1", "Main St/Side St #3",
+                                      "Uni/Main St #5"})
+        self.assertEqual(found[0], "Main St/Side St #3")       # starts with it
+
+    def test_web_names_drop_the_stop_number(self):
+        from compass.agent.tools import Tools
+        from compass.web import App
+        app = App(Tools(TT, None, None), None)
+        names = [p["name"] for p in app.places("v", "uni").body["places"]]
+        self.assertEqual(names, ["Uni/Main St"])

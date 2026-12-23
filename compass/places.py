@@ -128,6 +128,24 @@ class Suburbs:
         close = difflib.get_close_matches(key, self._by_norm, n=1, cutoff=MIN_MATCH)
         return self._by_norm[close[0]] if close else []
 
+    def suggest(self, text, limit=6):
+        """Suburb names for a search box, as someone types: names starting with the
+        text first, then names with a word starting with it. [(suburb, area)]."""
+        key = _norm(text)
+        if len(key) < 2:
+            return []
+        found = []
+        for norm, rows in self._by_norm.items():
+            if norm.startswith(key):
+                rank = 2
+            elif any(w.startswith(key) for w in norm.split()):
+                rank = 1
+            else:
+                continue
+            found.extend((rank, r[0], r[1]) for r in rows)
+        found.sort(key=lambda f: (-f[0], len(f[1]), f[1], f[2]))
+        return [(name, area) for _, name, area in found[:limit]]
+
     @staticmethod
     def nearest_stations(timetable, lat, lon, n=3, mode="train"):
         """[(Station, km)] nearest first, straight-line distance; train stations, or tram

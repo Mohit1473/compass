@@ -31,12 +31,53 @@
 
   <footer class="platform">
     <div class="here-row">
+      <div class="modes" role="group" aria-label="How to ask">
+        <button type="button" class="mode" data-mode="trip" aria-pressed="false">Plan a trip</button>
+        <button type="button" class="mode" data-mode="ask" aria-pressed="true">Ask a question</button>
+      </div>
       <button type="button" id="here" class="here" aria-pressed="false">
         <svg viewBox="0 0 24 24" aria-hidden="true" class="pin"><path d="M12 21s-6.5-6.1-6.5-11.2A6.5 6.5 0 0 1 18.5 9.8C18.5 14.9 12 21 12 21z"/><circle cx="12" cy="9.8" r="2.4"/></svg>
         <span id="here-label">Use my location</span>
       </button>
       <span id="here-note" class="here-note" role="status"></span>
     </div>
+    <form id="trip" class="trip" autocomplete="off" hidden>
+      <ul id="suggestions" class="suggestions" role="listbox" aria-label="Places" hidden></ul>
+      <div class="ends">
+        <div class="end start">
+          <svg viewBox="0 0 24 24" aria-hidden="true" class="mark"><circle cx="12" cy="12" r="6.5"/></svg>
+          <label for="from" class="visually-hidden">From</label>
+          <input id="from" class="field" type="text" maxlength="60" placeholder="From: station, stop or suburb"
+                 role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="suggestions">
+        </div>
+        <div class="end finish">
+          <svg viewBox="0 0 24 24" aria-hidden="true" class="mark"><path d="M12 21s-6.5-6.1-6.5-11.2A6.5 6.5 0 0 1 18.5 9.8C18.5 14.9 12 21 12 21z"/><circle cx="12" cy="9.8" r="2.4"/></svg>
+          <label for="to" class="visually-hidden">To</label>
+          <input id="to" class="field" type="text" maxlength="60" placeholder="To: station, stop or suburb"
+                 role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="suggestions">
+        </div>
+        <button type="button" id="swap" class="swap" aria-label="Swap From and To">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 19V5M4 9l4-4 4 4M16 5v14M12 15l4 4 4-4"/></svg>
+        </button>
+      </div>
+      <div class="when">
+        <label for="when" class="visually-hidden">When</label>
+        <select id="when">
+          <option value="now">Leave now</option>
+          <option value="at">Leave at</option>
+          <option value="by">Arrive by</option>
+        </select>
+        <label for="time" class="visually-hidden">Time</label>
+        <input id="time" type="time" hidden>
+        <label for="day" class="visually-hidden">Day</label>
+        <select id="day" hidden>
+          <option value="today">Today</option>
+          <option value="tomorrow">Tomorrow</option>
+        </select>
+        <span id="trip-note" class="trip-note" role="status"></span>
+        <button type="submit" id="go">Go</button>
+      </div>
+    </form>
     <form id="ask" class="composer" autocomplete="off">
       <label for="question" class="visually-hidden">Your question</label>
       <textarea id="question" name="question" rows="1" maxlength="500"

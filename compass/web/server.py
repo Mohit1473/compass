@@ -4,6 +4,7 @@ import json
 import os
 import sys
 import traceback
+import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -69,6 +70,10 @@ def make_handler(app, trust_proxy=False, frame_ancestors="'self'", quiet=False):
 
         def do_GET(self):
             path = self.path.split("?", 1)[0]
+            if path == "/api/places":
+                query = urllib.parse.parse_qs(self.path.partition("?")[2]).get("q", [""])[0]
+                reply = app.places(self._visitor(), query)
+                return self._json(reply.status, reply.body)
             if path in ("/api/health", "/api/lines"):
                 reply = app.health() if path == "/api/health" else app.lines()
                 return self._json(reply.status, reply.body)

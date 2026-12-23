@@ -618,6 +618,31 @@ class Timetable:
         scored.sort(key=lambda x: (-x[0], x[1].name))
         return [(s, round(score, 3)) for score, s in scored[:limit] if score >= self.MIN_MATCH]
 
+    def suggest(self, text, limit=6):
+        """Stations and tram stops for a search box, as someone types ('rich' ->
+        Richmond): names starting with the text first, then names with a word starting
+        with it, then names containing it, then close spellings. [(station, rank)]."""
+        query = _normalise(text)
+        if len(query) < 2:
+            return []
+        ranked = {}
+        for norm, station in self._by_norm.items():
+            if norm.startswith(query):
+                rank = 3
+            elif any(w.startswith(query) for w in norm.split()):
+                rank = 2
+            elif len(query) >= 3 and query in norm:
+                rank = 1
+            else:
+                continue
+            ranked[station.station_id] = (rank, station)
+        if len(ranked) < limit and len(query) >= 4:      # typos: "glenfery", "rokbak"
+            for station, score in self.find_station(text, limit=limit):
+                ranked.setdefault(station.station_id, (score - 1, station))
+        order = sorted(ranked.values(), key=lambda r: (-r[0], r[1].mode != "train",
+                                                       len(r[1].name), r[1].name))
+        return [(station, rank) for rank, station in order[:limit]]
+
     def stop_ids(self, station_id):
         """Platform stop IDs of a station (live updates may name any of them)."""
         cache = self.__dict__.setdefault("_stop_cache", {})

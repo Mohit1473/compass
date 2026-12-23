@@ -240,6 +240,17 @@ python -m compass.web            # then open http://localhost:8000
   stop is nearest and a train station is within 1.2 km, a trip is planned from both,
   counting the walk, and the better one kept. The page allows geolocation for itself
   only (`Permissions-Policy: geolocation=(self)`).
+- **Plan a trip.** Besides the chat box, the page has From and To boxes like a maps
+  app, with a swap button and Leave now / Leave at / Arrive by. Suggestions come from
+  `GET /api/places?q=`: train stations, then suburbs (at most three), then tram stops,
+  ranked by names starting with the text, then a word starting with it, then close
+  spellings ("rokbak" finds Rockbank). A suburb named like a station is the station,
+  and tram stop numbers are left off. It reads names already in memory, never the
+  database or the AI, so suggestions take a few milliseconds and never wait behind a
+  question being answered; each visitor may look up 400 times in 10 minutes. Go sends
+  an ordinary question ("Deer Park to Richmond by 09:00 tomorrow", or "my location to
+  ..." when From is Your location), so it goes through the same agent and checks, and
+  the rule-based reader can answer it when the AI can't.
 - **Live trams.** Yarra Trams' trip updates have no delay field (since 2025), so delays
   are worked out as predicted minus timetabled time, after mapping the live trip to its
   stored copy. The tram feeds refresh every 60 seconds and share the 24-calls-a-minute

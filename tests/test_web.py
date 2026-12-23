@@ -317,3 +317,60 @@ class TestHiddenWarnings(unittest.TestCase):
         # If every trip is affected, they stay (an empty card helps no one).
         answer.tool_calls[0]["result"]["options"] = [bad]
         self.assertEqual([o["departs"] for o in cards(answer, {})[0]["options"]], ["08:30"])
+
+
+class TestPlaceSuggestions(unittest.TestCase):
+    """The From and To boxes: suggestions as someone types, stations first."""
+
+    @classmethod
+    def setUpClass(cls):
+        from compass.places import Suburbs
+        csv_path = TMP / "suburbs.csv"
+        csv_path.write_text("suburb,area,lat,lon\nAlphington,,-37.78,145.03\n"
+                            "Central Park,,-37.9,145.1\nCentral,,-37.8,145.0\n"
+                            "Bravo Hills,,-37.7,145.2\n", encoding="utf-8")
+        tools = Tools(TT, None, None, now=lambda: NOW, suburbs=Suburbs(csv_path))
+        cls.app = App(tools, None, line_colours(TT), clock=Clock())
+
+    def names(self, text):
+        reply = self.app.places("v", text)
+        self.assertEqual(reply.status, 200)
+        return [(p["name"], p["kind"]) for p in reply.body["places"]]
+
+    def test_stations_then_suburbs(self):
+        self.assertEqual(self.names("alph"), [("Alpha", "Station"), ("Alphington", "Suburb")])
+        self.assertEqual(self.names("br")[0], ("Bravo", "Station"))
+
+    def test_a_suburb_named_like_a_station_is_the_station(self):
+        found = self.names("central")
+        self.assertEqual(found.count(("Central", "Station")), 1)
+        self.assertNotIn(("Central", "Suburb"), found)
+        self.assertIn(("Central Park", "Suburb"), found)
+
+    def test_word_starts_and_typos(self):
+        self.assertIn(("Bravo Hills", "Suburb"), self.names("hills"))
+        self.assertEqual(self.names("foxtrt")[0], ("Foxtrot", "Station"))
+
+    def test_too_short_too_long_and_limited(self):
+        self.assertEqual(self.names("a"), [])
+        self.assertEqual(self.app.places("v", "x" * 61).status, 400)
+        self.assertEqual(self.app.places("v", None).status, 400)
+        for _ in range(400):
+            self.app.places("busy", "alpha")
+        self.assertEqual(self.app.places("busy", "alpha").status, 429)
+
+    def test_over_http(self):
+        httpd = serve(self.app, "127.0.0.1", 0, trust_proxy=False, quiet=True)
+        thread = threading.Thread(target=httpd.serve_forever, daemon=True)
+        thread.start()
+        try:
+            conn = http.client.HTTPConnection("127.0.0.1", httpd.server_address[1], timeout=10)
+            conn.request("GET", "/api/places?q=alph%20")
+            res = conn.getresponse()
+            data = json.loads(res.read())
+            conn.close()
+        finally:
+            httpd.shutdown()
+            httpd.server_close()
+        self.assertEqual(res.status, 200)
+        self.assertEqual(data["places"][0], {"name": "Alpha", "kind": "Station"})

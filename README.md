@@ -18,8 +18,9 @@ the first visit after a quiet spell takes about a minute while the server wakes 
 
 ## How it works
 
-1. **Ask in your own words.** A suburb ("I live in Point Cook"), a station, a deadline
-   ("by 9"), a leaving time ("at 7:50am"), or a follow-up ("and the one after?").
+1. **Ask in your own words,** or fill in From and To. A suburb ("I live in Point
+   Cook"), a station, a deadline ("by 9"), a leaving time ("at 7:50am"), or a
+   follow-up ("and the one after?"). The From and To boxes suggest places as you type.
 2. **The model chooses tools.** It can only reach facts through five read-only tools:
    find a station, plan a trip, list departures, find the nearest stations to a
    suburb, and check a line's status.
