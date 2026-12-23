@@ -16,22 +16,6 @@ the first visit after a quiet spell takes about a minute while the server wakes 
 
 ![Compass answering a Deer Park to Richmond question with a journey card: V/Line to Southern Cross, change, Frankston line to Richmond](docs/screenshots/web-journey.png)
 
-## Why Victorian trains and trams
-
-Train apps answer with the timetable. The questions commuters actually ask are
-different: *can I still make it by 9?*, *where do I change?*, *is my line running
-normally?* A general AI chatbot will answer those confidently, with times it made up.
-Compass puts the language model on rails: it understands the question, and the data
-answers it.
-
-| You ask | Compass uses | You get |
-|---|---|---|
-| "I live in Deer Park. How do I get to Richmond by 9?" | ABS suburbs, the timetable | Your nearest station and the latest train that makes it |
-| "Box Hill to Melbourne University at 8am" | The timetable and walking links | Train to Melbourne Central, a 3-minute walk, then a Swanston St tram |
-| "Next trams from Melbourne University" | The timetable and live feed | Departures by route, with live delays |
-| "Is the Frankston line running normally?" | The live feed and alerts | Trains running, delays and cancellations |
-| "Glenferrie to Flinders Street by 9: will I make it?" | Compass's own delay history | The chance of arriving on time, and how many trips it's based on |
-
 ## How it works
 
 1. **Ask in your own words.** A suburb ("I live in Point Cook"), a station, a deadline
