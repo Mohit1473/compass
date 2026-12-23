@@ -8,6 +8,35 @@
   const box = document.getElementById("question");
   const send = document.getElementById("send");
   let session = null;      // kept in memory only: a new tab is a new conversation
+  let here = null;         // the visitor's location, if they share it: memory only
+
+  // "Use my location": the browser asks the visitor first. Rounded to about 100 m and
+  // sent only with this tab's questions; nothing is stored.
+  const hereButton = document.getElementById("here");
+  const hereLabel = document.getElementById("here-label");
+  const hereNote = document.getElementById("here-note");
+  function showHere(note) {
+    hereButton.setAttribute("aria-pressed", String(Boolean(here)));
+    hereLabel.textContent = here ? "Using your location" : "Use my location";
+    box.placeholder = here ? "Where are you going from here?" : "Where are you going?";
+    hereNote.textContent = note !== undefined ? note
+      : here ? "Only for this conversation, never stored. Tap again to stop." : "";
+  }
+  hereButton.addEventListener("click", () => {
+    if (here) { here = null; showHere(""); return; }
+    if (!navigator.geolocation) { showHere("This browser can't share its location."); return; }
+    showHere("Finding you…");
+    navigator.geolocation.getCurrentPosition((pos) => {
+      here = { lat: Math.round(pos.coords.latitude * 1000) / 1000,
+               lon: Math.round(pos.coords.longitude * 1000) / 1000 };
+      showHere();
+      box.focus();
+    }, (err) => {
+      here = null;
+      showHere(err.code === 1 ? "Location is blocked: allow it for this site in your browser to use it."
+        : "Couldn't find your location. Try again, or type a station or suburb.");
+    }, { enableHighAccuracy: true, timeout: 10000, maximumAge: 120000 });
+  });
   let busy = false;
 
   function el(tag, cls, text) {
@@ -309,7 +338,7 @@
     try {
       const res = await fetch("/api/ask", {
         method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ question, session }),
+        body: JSON.stringify({ question, session, location: here }),
       });
       let data = {};
       try { data = await res.json(); } catch (e) { data = {}; }
@@ -320,6 +349,7 @@
         return;
       }
       session = data.session || session;
+      if (data.location_note) { here = null; showHere(data.location_note); }
       if (data.text) reply.appendChild(words(data.text));
       (data.cards || []).forEach((c) => reply.appendChild(c.kind === "trip" ? tripCard(c) : departuresCard(c)));
     } catch (e) {

@@ -61,6 +61,26 @@ def _km(distance_text):
     return float(m[1]) if m else float("inf")
 
 
+# The user's own location, as the agent passes it: "@-37.812,144.963" (rounded to about
+# 100 m). Only the agent writes this; the AI says "my location" and never sees numbers.
+HERE = re.compile(r"^@(-?\d{1,2}\.\d{1,6}),(-?\d{1,3}\.\d{1,6})$")
+HERE_WORDS = {"my location", "current location", "my current location", "here", "near me",
+              "where i am", "me", "nearby", "my place"}
+HERE_MAX_METRES = 5000       # no stop this close: ask for a station or suburb instead
+HERE_TRY_STATION = 1200      # a train station this close is tried too, when a tram stop is nearer
+WALK_PACE = 1.2              # metres a second, on streets about 1.3 times the straight line
+
+
+def _distance_text(metres):
+    if metres >= 1000:
+        return f"{metres / 1000:.1f} km"
+    return f"{max(50, round(metres / 50) * 50)} m"
+
+
+def _walk_minutes(metres):
+    return max(1, round(metres * 1.3 / WALK_PACE / 60))
+
+
 def _text_arg(value, name):
     if not isinstance(value, str) or not value.strip():
         raise ToolError(f"{name} is required")
@@ -193,10 +213,55 @@ class Tools:
         missing = [j for j in journeys if j.arrives > deadline][:1]
         return making_it[-(MAX_RESULTS - len(missing)):] + missing, when
 
+    def _here_choices(self, lat, lon):
+        """Places to start from the user's location: [(stop, metres)], the nearest first;
+        when that's a tram stop, also the nearest train station if it's a short walk."""
+        ranked = sorted(((s, metres_between(lat, lon, s.lat, s.lon)) for s in self.tt.stations),
+                        key=lambda x: x[1])
+        if not ranked or ranked[0][1] > HERE_MAX_METRES:
+            raise ToolError("there's no train station or tram stop within 5 km of the user's "
+                            "location: ask them for a station or suburb")
+        out = [ranked[0]]
+        if ranked[0][0].mode == "tram":
+            train = next(((s, m) for s, m in ranked if s.mode == "train"), None)
+            if train and train[1] <= HERE_MAX_METRES:
+                out.append(train)
+        return out
+
+    @staticmethod
+    def _here_note(chosen, choices):
+        def say(stop, metres):
+            kind = "tram stop" if stop.mode == "tram" else "station"
+            return (f"{stop.name} {kind} (about {_distance_text(metres)}, "
+                    f"{_walk_minutes(metres)} min walk)")
+        stop, metres = chosen
+        if stop is choices[0][0]:
+            note = f"from your location, the nearest is {say(stop, metres)}"
+            others = [c for c in choices[1:]]
+            if others:
+                note += f"; the nearest train station is {say(*others[0])}"
+            return note
+        return (f"from your location, this starts at {say(stop, metres)}, which gives the "
+                f"better trip; the nearest stop is {say(*choices[0])}")
+
+    def _from_here(self, lat, lon, notes):
+        """The user's location: the nearest station or tram stop, with how far it is to
+        walk (and the nearest train station, when a tram stop is nearer)."""
+        choices = self._here_choices(lat, lon)
+        if notes is not None:
+            notes.append(self._here_note(choices[0], choices))
+        return choices[0][0]
+
     def _station(self, text, notes=None):
         """The station the user means. A suburb without a station resolves to its
         nearest station, with a note added to `notes` saying so."""
         text = _text_arg(text, "station")
+        here = HERE.match(text)
+        if here:
+            return self._from_here(float(here[1]), float(here[2]), notes)
+        if text.lower().strip(" .") in HERE_WORDS:
+            raise ToolError("the user hasn't shared their location: ask them to tap \"Use my "
+                            "location\", or to name a station or suburb")
         matches = self.tt.find_station(text)
         # A weak tram-stop match ("St Kilda" in "St Kilda Junction/St Kilda Rd #30") loses
         # to a suburb of that name: the suburb's nearest station or tram stop is used.
@@ -412,6 +477,11 @@ class Tools:
 
     def plan_trip(self, origin, destination, leave_after=None, date=None, arrive_by=None):
         notes = []
+        here = HERE.match(origin.strip()) if isinstance(origin, str) else None
+        if here and not self._street(destination):
+            choices = self._here_choices(float(here[1]), float(here[2]))
+            if len(choices) > 1:
+                return self._trip_from_here(choices, destination, leave_after, date, arrive_by)
         o_street, d_street = self._street(origin), self._street(destination)
         o = None if o_street else self._station(origin, notes)
         d = None if d_street else self._station(destination, notes)
@@ -431,6 +501,32 @@ class Tools:
             notes.append(self._street_note(destination, d_street, d,
                                            f"the nearest to {o.name}"))
         return self._trip_result(o, d, journeys, when, deadline, notes)
+
+    def _trip_from_here(self, choices, destination, leave_after, date, arrive_by):
+        """From the user's location with a tram stop and a train station both a short walk
+        away: plan from each, counting the walk, and keep the better trip."""
+        notes = []
+        d = self._station(destination, notes)
+        best = None
+        for stop, metres in choices:
+            if stop.station_id == d.station_id:
+                continue
+            journeys, when, deadline = self._search(stop, d, leave_after, date, arrive_by)
+            walk = timedelta(minutes=_walk_minutes(metres))
+            if deadline is not None:
+                making = [j for j in journeys if j.arrives <= deadline]
+                rank = ((2, max(j.departs - walk for j in making).timestamp()) if making else
+                        (1, -min(j.arrives for j in journeys).timestamp()) if journeys else (0,))
+            else:
+                reachable = [j for j in journeys if j.departs >= when + walk] or journeys
+                rank = (1, -min(j.arrives for j in reachable).timestamp()) if reachable else (0,)
+            if best is None or rank > best[0]:
+                best = (rank, (stop, metres), journeys, when, deadline)
+        if best is None:
+            raise ToolError("origin and destination are the same station")
+        _, chosen, journeys, when, deadline = best
+        notes.insert(0, self._here_note(chosen, choices))
+        return self._trip_result(chosen[0], d, journeys, when, deadline, notes)
 
     def _search(self, o, d, leave_after, date, arrive_by):
         """The journeys between two places: (journeys, searched from, deadline)."""

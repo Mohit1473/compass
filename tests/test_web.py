@@ -275,3 +275,30 @@ class TestColourKey(unittest.TestCase):
         reply = app.lines()
         self.assertEqual(reply.status, 200)
         self.assertEqual(reply.body["groups"], line_key(TT))
+
+
+class TestLocation(unittest.TestCase):
+    def test_visitor_location(self):
+        from compass.web import visitor_location
+        self.assertEqual(visitor_location({"lat": -37.81234, "lon": 144.96321}),
+                         (-37.812, 144.963))
+        self.assertEqual(visitor_location({"lat": 51.5, "lon": -0.12}), "outside")
+        for bad in (None, "here", {"lat": "x", "lon": 1}, {"lat": True, "lon": False},
+                    {"lat": float("nan"), "lon": 144.9}, {"lat": -37.8}):
+            self.assertIsNone(visitor_location(bad))
+
+    def test_outside_victoria_is_not_used(self):
+        app = App(Tools(TT, now=lambda: NOW), None, line_colours(TT))
+        reply = app.ask("v", {"question": "next trains from Alpha",
+                              "location": {"lat": 51.5, "lon": -0.12}})
+        self.assertEqual(reply.status, 200)
+        self.assertIn("outside Victoria", reply.body["location_note"])
+
+    def test_location_reaches_only_that_conversation(self):
+        app = App(Tools(TT, now=lambda: NOW), None, line_colours(TT))
+        alpha = TT.find_station("Alpha")[0][0]
+        first = app.ask("v", {"question": "next trains near me",
+                              "location": {"lat": alpha.lat, "lon": alpha.lon}})
+        self.assertEqual(first.body["cards"][0]["station"], "Alpha")
+        other = app.ask("w", {"question": "next trains near me"})
+        self.assertFalse(other.body.get("cards"))              # a new visitor has none

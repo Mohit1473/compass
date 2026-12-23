@@ -142,8 +142,8 @@ body {
 .stop.walk .rail::before { background: repeating-linear-gradient(var(--slate) 0 4px,
   transparent 4px 8px); width: 2px; margin-left: -1px; }
 .stop .rail::after { content: ""; position: absolute; left: 50%; top: .45rem;
-  width: 14px; height: 14px; margin-left: -7px; border-radius: 50%;
-  background: var(--paper); border: 3px solid var(--bluestone); }
+  box-sizing: content-box; width: 14px; height: 14px; margin-left: -10px; /* 14 + 2 × 3 border */
+  border-radius: 50%; background: var(--paper); border: 3px solid var(--bluestone); }
 .stop.ride .rail::after, .stop.walk .rail::after { display: none; }
 .stop .what { padding-bottom: .55rem; min-width: 0; }
 .stop .place { font-weight: 600; }
@@ -162,8 +162,19 @@ body {
 /* -- where you ask */
 .platform { position: sticky; bottom: 0; background: var(--concrete);
   border-top: 1px solid var(--rule); box-shadow: 0 -6px 16px rgba(35, 41, 47, .06); }
+.here-row { display: flex; flex-wrap: wrap; align-items: center; gap: .25rem .75rem;
+  width: 100%; max-width: var(--measure); margin: 0 auto; padding: .6rem 1.25rem 0; }
+.here { display: inline-flex; align-items: center; gap: .35rem; font: 600 .875rem var(--sans);
+  color: var(--bluestone); background: var(--paper); border: 1px solid var(--rule);
+  border-radius: 999px; padding: .3rem .75rem .3rem .55rem; cursor: pointer; }
+.here:hover { border-color: var(--bluestone); }
+.here[aria-pressed="true"] { background: var(--bluestone); color: var(--paper);
+  border-color: var(--bluestone); }
+.pin { width: 1rem; height: 1rem; fill: none; stroke: currentColor; stroke-width: 2;
+  stroke-linejoin: round; }
+.here-note { font-size: .8125rem; color: var(--slate); }
 .composer { display: flex; gap: .5rem; width: 100%; max-width: var(--measure);
-  margin: 0 auto; padding: .9rem 1.25rem 1rem; }
+  margin: 0 auto; padding: .5rem 1.25rem 1rem; }
 .composer textarea { flex: 1; resize: none; overflow-y: hidden; font: inherit; color: inherit;
   background: var(--paper); border: 2px solid var(--bluestone); border-radius: 4px;
   padding: .6rem .75rem; min-height: 2.9rem; max-height: 9rem; line-height: 1.45; }

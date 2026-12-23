@@ -79,6 +79,11 @@ flowchart LR
   links them with the timetable's block IDs, so a ride on one physical train isn't
   counted as a change. Without this, Deer Park to Richmond looked like one train an hour
   instead of every 15–20 minutes.
+- **"Use my location", privately.** The browser shares the visitor's location only
+  when they tap the button and allow it. Compass rounds it to about 100 m, keeps it in
+  that conversation only, never logs it, and never sends it to the AI: the AI says "my
+  location" and Compass's own tools swap in the nearest station or tram stop, trying
+  both when each is a short walk and keeping the better trip, with the walk included.
 - **Trains and trams in one trip.** Tram stops have no stations in PTV's data, so each
   pair of stops across the road becomes one place, and stops within 250 m of a station
   or each other are linked by a walk (straight line × 1.3, at walking pace, plus a

@@ -32,7 +32,7 @@ def security_headers(frame_ancestors="'self'"):
             f"object-src 'none'; frame-ancestors {frame_ancestors}"),
         "X-Content-Type-Options": "nosniff",
         "Referrer-Policy": "no-referrer",
-        "Permissions-Policy": "geolocation=(), camera=(), microphone=(), payment=()",
+        "Permissions-Policy": "geolocation=(self), camera=(), microphone=(), payment=()",
         "Cross-Origin-Opener-Policy": "same-origin",
     }
 

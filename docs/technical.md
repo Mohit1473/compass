@@ -231,6 +231,15 @@ python -m compass.web            # then open http://localhost:8000
   end of the trip, from a train station the nearest one a short walk from a station,
   and for departures the one with the most routes. Choosing by distance needs no extra
   searches, which matters on a free server's tenth of a CPU.
+- **The visitor's location.** The page sends it (rounded to 3 decimals, about 100 m)
+  only after the visitor taps "Use my location" and the browser asks them; the server
+  checks it's in Victoria and keeps it in that visitor's conversation, never in logs.
+  The AI is told only that a location was shared and passes "my location"; the agent
+  replaces that with "@lat,lon" just before calling Compass's tools, so coordinates
+  never reach Groq or Gemini. The tools use the nearest stop within 5 km; when a tram
+  stop is nearest and a train station is within 1.2 km, a trip is planned from both,
+  counting the walk, and the better one kept. The page allows geolocation for itself
+  only (`Permissions-Policy: geolocation=(self)`).
 - **Live trams.** Yarra Trams' trip updates have no delay field (since 2025), so delays
   are worked out as predicted minus timetabled time, after mapping the live trip to its
   stored copy. The tram feeds refresh every 60 seconds and share the 24-calls-a-minute

@@ -605,3 +605,46 @@ class TestOfflineReader(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class Location(unittest.TestCase):
+    """"Use my location": the nearest stop, the walk, and coordinates kept from the AI."""
+
+    def alpha(self):
+        return TT.find_station("Alpha")[0][0]
+
+    def test_nearest_stop_and_walk(self):
+        a = self.alpha()
+        r = tools().call("next_departures", {"station": f"@{a.lat + 0.004:.3f},{a.lon:.3f}"})
+        self.assertNotIn("error", r)
+        self.assertEqual(r["station"], "Alpha")
+        self.assertIn("from your location, the nearest is Alpha station", r["station_notes"][0])
+        self.assertIn("min walk", r["station_notes"][0])
+
+    def test_my_location_without_one_says_so(self):
+        r = tools().call("next_departures", {"station": "my location"})
+        self.assertIn("hasn't shared their location", r["error"])
+
+    def test_the_ai_says_my_location_and_never_sees_coordinates(self):
+        a = self.alpha()
+        llm = ScriptedLLM([call("plan_trip", origin="my location", destination="Central",
+                                leave_after="07:58")],
+                          [text("Walk to Alpha and take the 8:00, arriving 8:20.")])
+        agent = Agent(tools(), llm)
+        agent.set_location(a.lat + 0.0042, a.lon)
+        answer = agent.ask("How do I get to Central from here?")
+        self.assertEqual(answer.tool_calls[0]["result"]["from"], "Alpha")
+        self.assertTrue(answer.tool_calls[0]["args"]["origin"].startswith("my location"))
+        sent = json.dumps(llm.sent)
+        self.assertIn("shared their location", llm.sent[0]["system"])
+        self.assertNotIn(f"{a.lat + 0.004:.3f}", sent)                 # never the numbers
+        agent.set_location(None)
+        self.assertNotIn("shared their location", agent.system_prompt())
+
+    def test_near_me_without_the_ai(self):
+        a = self.alpha()
+        agent = Agent(tools(), None)
+        agent.set_location(a.lat, a.lon)
+        answer = agent.ask("next trains near me")
+        self.assertEqual(answer.tool_calls[0]["tool"], "next_departures")
+        self.assertEqual(answer.tool_calls[0]["result"]["station"], "Alpha")

@@ -150,6 +150,27 @@ def cards(answer, colours):
     return out[-3:]
 
 
+# Victoria, roughly: a shared location outside this box isn't used.
+VICTORIA = (-39.3, -33.9, 140.9, 150.1)
+
+
+def visitor_location(value):
+    """A location sent with a question: (lat, lon) rounded to about 100 m, None for
+    none (or anything malformed), or "outside" for a place outside Victoria. It is
+    kept only in that visitor's conversation, and never logged."""
+    if not isinstance(value, dict):
+        return None
+    lat, lon = value.get("lat"), value.get("lon")
+    if not all(isinstance(v, (int, float)) and not isinstance(v, bool) for v in (lat, lon)):
+        return None
+    if not (-90 <= lat <= 90 and -180 <= lon <= 180):
+        return None
+    south, north, west, east = VICTORIA
+    if not (south <= lat <= north and west <= lon <= east):
+        return "outside"
+    return round(lat, 3), round(lon, 3)
+
+
 def short_text(found, answer):
     """When Compass answers without the AI, the cards carry the details: one or two
     plain sentences are enough above them. (Which of the three answered is still in the
@@ -232,8 +253,16 @@ class App:
             wait = self.visitors.wait(visitor)
             return Reply(429, {"error": f"That's a lot of questions in a few minutes. "
                                         f"Try again in about {max(1, wait // 60)} min."})
+        location_note = None
         with self.lock:
             session_id, agent = self.sessions.get(payload.get("session"))
+            if "location" in payload:
+                where = visitor_location(payload["location"])
+                if where == "outside":
+                    location_note = ("Your location looks to be outside Victoria, so it isn't "
+                                     "used.")
+                    where = None
+                agent.set_location(*(where or (None, None)))
             if self.llm is not None and not self.ai.allow():
                 answer = agent.offline(question, "the AI is busy with other people's questions",
                                        temporary=True)
@@ -247,8 +276,11 @@ class App:
         text = answer.text
         if answer.mode != "ai" and found:
             text = short_text(found, answer)       # the cards already show the details
-        return Reply(200, {"session": session_id, "text": text, "mode": answer.mode,
-                           "answered_by": answered_by(answer, self.llm), "cards": found})
+        body = {"session": session_id, "text": text, "mode": answer.mode,
+                "answered_by": answered_by(answer, self.llm), "cards": found}
+        if location_note:
+            body["location_note"] = location_note
+        return Reply(200, body)
 
 
 # PTV's colour for trams on its maps and signs: every route the same green, so a trip
