@@ -249,7 +249,6 @@
       card.notes.forEach((n) => notes.appendChild(el("li", null, capital(tidy(n)))));
       box.appendChild(notes);
     }
-    if (card.status) box.appendChild(el("p", "status", capital(card.status) + "."));
     // Open the train the answer is about: the latest that makes a deadline, else the first.
     const lead = card.options.findIndex((o) => card.latest && o.departs === card.latest);
     card.options.forEach((o, i) => {
@@ -291,7 +290,6 @@
     head.appendChild(infoButton(box, new Set(card.departures.map((d) => (d.colour || "").toUpperCase()))));
     box.appendChild(head);
     (card.notes || []).forEach((n) => box.appendChild(el("p", "notes", capital(tidy(n)))));
-    if (card.status) box.appendChild(el("p", "status", capital(card.status) + "."));
     const ul = el("ul", "board");
     card.departures.forEach((d) => {
       const li = el("li");
