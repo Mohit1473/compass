@@ -242,6 +242,8 @@
     hourBox.value = String(h % 12 || 12);
     minuteBox.value = String(t.getMinutes()).padStart(2, "0");
     ampmBox.value = h < 12 ? "am" : "pm";
+    // Past midnight (11:52 pm gives 12:30 am): that's tomorrow.
+    dayBox.value = t.toDateString() === new Date().toDateString() ? "today" : "tomorrow";
   }
   function clock24() {
     const h = Number(hourBox.value) % 12 + (ampmBox.value === "pm" ? 12 : 0);
