@@ -87,7 +87,11 @@ flowchart LR
 
 ## See it in action
 
-<p align="center"><img src="docs/screenshots/web-phone-location.png" width="320" alt="Use my location on a phone: from near Glenferrie to Flinders Street by 9am, starting at Glenferrie station with the walk, and the latest train that makes it"></p>
+<p align="center">
+  <img src="docs/screenshots/web-phone-location.png" width="320" alt="Use my location on a phone: from near Glenferrie to Flinders Street by 9am, starting at Glenferrie station with the walk, and the latest train that makes it">
+  &nbsp;
+  <img src="docs/screenshots/web-phone-departures.png" width="320" alt="Next trams from Melbourne University on a phone, each route with its time">
+</p>
 
 To run it yourself, every command is in the [technical reference](docs/technical.md).
 
