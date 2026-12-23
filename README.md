@@ -87,7 +87,7 @@ flowchart LR
 
 ## See it in action
 
-![A train and tram trip: Belgrave line to Melbourne Central, a 3-minute walk, then tram 5 to Melbourne University](docs/screenshots/web-tram.png)
+<p align="center"><img src="docs/screenshots/web-tram.png" width="420" alt="A train and tram trip: Belgrave line to Melbourne Central, a 3-minute walk, then tram 5 to Melbourne University"></p>
 
 | From your location | Tram departures |
 |---|---|
