@@ -1096,8 +1096,8 @@ class Timetable:
         modes = {self.station_mode(origin_id), self.station_mode(destination_id)}
         if modes == {"train"}:
             return found
-        starts = [(origin_id, 0)] + self.walks(origin_id)[:self.WALK_ENDS]
-        ends = [(destination_id, 0)] + self.walks(destination_id)[:self.WALK_ENDS]
+        starts = [(origin_id, 0)] + self._end_walks(origin_id)
+        ends = [(destination_id, 0)] + self._end_walks(destination_id)
         for o, w1 in starts:
             for d, w2 in ends:
                 if (o, d) == (origin_id, destination_id) or o == d:
@@ -1112,6 +1112,16 @@ class Timetable:
 
     # Nearby stops tried at each end of a tram trip (nearest first).
     WALK_ENDS = 2
+
+    def _end_walks(self, place_id):
+        """Places to walk to or from at one end of a trip: the nearest two, and the
+        nearest train station within a walk even when tram stops are nearer (RMIT's
+        stop is 211 m from Melbourne Central: walking beats a one-stop tram ride)."""
+        near = self.walks(place_id)
+        picked = near[:self.WALK_ENDS]
+        station = next((w for w in near[self.WALK_ENDS:]
+                        if self.station_mode(w[0]) == "train"), None)
+        return picked + [station] if station else picked
 
     def _journeys(self, origin_id, destination_id, after, window_minutes=120, limit=5,
                   include_replacement=True, max_changes=2):

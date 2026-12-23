@@ -73,9 +73,9 @@ flowchart LR
 ## See it in action
 
 <p align="center">
-  <img src="docs/screenshots/web-phone-location.png" width="320" alt="Use my location on a phone: from near Glenferrie to Flinders Street by 9am, starting at Glenferrie station with the walk, and the latest train that makes it">
+  <img src="docs/screenshots/web-phone-plan.png" width="320" alt="Plan a trip on a phone: From is Your location, and typing rmit in To suggests the RMIT University tram stop, arriving by 9:00 AM tomorrow">
   &nbsp;
-  <img src="docs/screenshots/web-phone-departures.png" width="320" alt="Next trams from Melbourne University on a phone, each route with its time">
+  <img src="docs/screenshots/web-phone-trip.png" width="320" alt="The answer: from Glenferrie station, a short walk from the visitor, by train to Melbourne Central and a 5-minute walk to RMIT, with the latest train that makes 9:00">
 </p>
 
 To run it yourself, every command is in the [technical reference](docs/technical.md).

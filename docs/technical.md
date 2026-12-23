@@ -217,8 +217,10 @@ python -m compass.web            # then open http://localhost:8000
   two corners of one intersection) get a walk: straight line × 1.3 for real streets, at
   1.2 m/s, plus a minute. About 1,800 links. A change can include a walk (the change time
   allows for it, and a walk is never "stay on the same train"), and a trip that starts
-  or ends by tram can begin or end with a walk to the nearest two stops. Interchanges
-  ("hubs") stay train stations, so busy city tram stops don't slow every search.
+  or ends by tram can begin or end with a walk to the nearest two stops, or to the
+  nearest train station within a walk (RMIT's stop is 211 m from Melbourne Central:
+  a walk, not a one-stop tram ride). Interchanges ("hubs") stay train stations, so busy
+  city tram stops don't slow every search.
 - **Finding tram stops.** Street names match in any order ("Swanston St/Collins St"
   finds "Collins St/Swanston St #11"), streets typed in PTV's order win between two
   stops at one corner, train stations still win their own names, and a suburb's name

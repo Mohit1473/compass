@@ -272,3 +272,19 @@ class SearchBox(unittest.TestCase):
         app = App(Tools(TT, None, None), None)
         names = [p["name"] for p in app.places("v", "uni").body["places"]]
         self.assertEqual(names, ["Uni/Main St"])
+
+
+class WalkToStation(unittest.TestCase):
+    """A trip ending at a tram stop also tries the nearest station within a walk, even
+    when two tram stops are nearer (RMIT: walk from Melbourne Central, no tram)."""
+
+    def test_nearest_station_added_after_the_two_nearest(self):
+        from unittest import mock
+        stop, uni, side = (place(n).station_id for n in ("Central Station/Main St",
+                                                         "Uni/Main St", "Main St/Side St"))
+        central = place("Central").station_id
+        walks = [(uni, 60), (side, 90), (central, 200)]
+        with mock.patch.object(Timetable, "walks", return_value=walks):
+            self.assertEqual(TT._end_walks(stop), walks)
+        with mock.patch.object(Timetable, "walks", return_value=walks[:2]):
+            self.assertEqual(TT._end_walks(stop), walks[:2])     # no station: as before
