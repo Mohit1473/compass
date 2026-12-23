@@ -648,3 +648,42 @@ class Location(unittest.TestCase):
         answer = agent.ask("next trains near me")
         self.assertEqual(answer.tool_calls[0]["tool"], "next_departures")
         self.assertEqual(answer.tool_calls[0]["result"]["station"], "Alpha")
+
+
+class TimeLimit(unittest.TestCase):
+    """On the site an answer gets a time budget; past it, the timetable answers."""
+
+    def test_slow_ai_falls_back_in_time(self):
+        import time as clock
+
+        class Slow:
+            def generate(self, system, contents, declarations, temperature=0.2):
+                clock.sleep(0.05)
+                return [call("plan_trip", origin="Alpha", destination="Central",
+                             leave_after="07:58")]
+        agent = Agent(tools(), Slow(), budget=0.01)
+        answer = agent.ask("Alpha to Central at 7:58")
+        self.assertEqual(answer.mode, "offline")
+        self.assertIn("took longer than", answer.note)
+        self.assertIn("Alpha", answer.text)
+
+    def test_no_retry_pause_past_the_limit(self):
+        import time as clock
+        naps = []
+        client = Gemini("K", "gemini-3.5-flash",
+                        lambda *a, **k: (_ for _ in ()).throw(
+                            LLMError("Gemini is overloaded right now", busy=True)),
+                        sleep=naps.append)
+        client.give_up_at = clock.monotonic() - 1
+        with self.assertRaises(LLMError):
+            client.generate("s", [], [])
+        self.assertEqual(naps, [])
+
+    def test_destination_only_questions(self):
+        from compass.agent.core import parse_simple
+        self.assertEqual(parse_simple("need to travel to parliament"),
+                         ("plan_trip", {"origin": "my location", "destination": "parliament"}))
+        self.assertEqual(parse_simple("need to tarevl to sunshine station")[1]["destination"],
+                         "sunshine station")
+        self.assertEqual(parse_simple("I need to be at Flinders Street by 9am. Latest train "
+                                      "from Glenferrie?")[1]["origin"], "glenferrie")

@@ -15,7 +15,7 @@ import json
 import urllib.error
 import urllib.request
 
-from .llm import USER_AGENT, LLMError
+from .llm import USER_AGENT, LLMError, out_of_time
 
 API = "https://api.mistral.ai/v1"
 DEFAULT_MODEL = "mistral-small-latest"
@@ -277,10 +277,11 @@ class ChatCompletions:
                         return self._complete(body)
                     except LLMError as again:
                         e = again
-                if not e.busy or e.move_on or attempt == self.RETRIES:
+                pause = self.RETRY_PAUSES[min(attempt, len(self.RETRY_PAUSES) - 1)]
+                if not e.busy or e.move_on or attempt == self.RETRIES or out_of_time(self, pause):
                     raise e
                 self.retried += 1
-                self._sleep(self.RETRY_PAUSES[min(attempt, len(self.RETRY_PAUSES) - 1)])
+                self._sleep(pause)
 
     def plain(self, contents):
         return self._complete(self._extra({"model": self.model,

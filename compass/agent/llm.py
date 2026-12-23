@@ -20,6 +20,13 @@ SKIP_WORDS = ("image", "tts", "audio", "live", "embedding", "exp", "vision",
               "thinking", "computer", "robotics", "native")
 
 
+def out_of_time(client, wait=0):
+    """Whether waiting `wait` more seconds would pass the client's give_up_at (a
+    time.monotonic() moment the agent sets for each answer; None means no limit)."""
+    limit = getattr(client, "give_up_at", None)
+    return limit is not None and time.monotonic() + wait > limit
+
+
 class LLMError(Exception):
     """The model couldn't answer. `busy` is True for rate limits and overload."""
 
@@ -152,11 +159,15 @@ class Gemini:
                     error = e
                     if e.move_on:
                         break
-                    if attempt < self.RETRIES:
+                    pause = self.RETRY_PAUSE * 3 ** attempt              # 5 s, 15 s, 45 s
+                    if attempt < self.RETRIES and not out_of_time(self, pause):
                         self.retried += 1
-                        self._sleep(self.RETRY_PAUSE * 3 ** attempt)     # 5 s, 15 s, 45 s
+                        self._sleep(pause)
+                    elif attempt < self.RETRIES:
+                        break
             retired = "isn't available" in str(error)
-            if (switches >= self.MAX_SWITCHES and not retired) or not self._next_model():
+            if out_of_time(self) or (switches >= self.MAX_SWITCHES and not retired) \
+                    or not self._next_model():
                 raise error
             if not retired:
                 switches += 1

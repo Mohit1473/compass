@@ -12,6 +12,7 @@ At most MAX_MODEL_CALLS model calls per question (usually two: one to pick tools
 one to write the reply), to stay inside the free tiers.
 """
 import re
+import time
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 
@@ -93,9 +94,10 @@ class Answer:
 
 
 class Agent:
-    def __init__(self, tools, llm=None, now=None):
+    def __init__(self, tools, llm=None, now=None, budget=None):
         self.tools = tools
         self.llm = llm
+        self.budget = budget      # seconds the AI may take for one answer (None: no limit)
         self.now = now or tools.now or (lambda: datetime.now(TZ))
         self.memory = []          # past turns: content blocks (Gemini's shape)
         self.facts = []           # past turns' tool results (numbers a follow-up may reuse)
@@ -143,7 +145,11 @@ class Agent:
     def _ask_ai(self, question):
         turn = [{"role": "user", "parts": [{"text": question}]}]
         calls, results, retried = 0, [], False
+        give_up_at = time.monotonic() + self.budget if self.budget else None
         while calls < MAX_MODEL_CALLS:
+            if give_up_at is not None and time.monotonic() > give_up_at:
+                raise LLMError(f"the AI took longer than {self.budget} s", busy=True)
+            self.llm.give_up_at = give_up_at
             parts = self.llm.generate(self.system_prompt(),
                                       [c for t in self.memory for c in t] + turn,
                                       self.tools.DECLARATIONS)
@@ -269,7 +275,10 @@ def _to_hhmm(text):
 # Openings people put before "to <place>" or "from <place>".
 _LEAD_IN = re.compile(r"^(?:how (?:do|can|should|would) i (?:get|go|travel)|how to (?:get|go)|"
                       r"what(?:'s| is) the (?:best|quickest|fastest) way to (?:get|go)|"
-                      r"i (?:want|need|have) to (?:get|go|travel)|i'm going|i am going|"
+                      # "need to travel", "i want to go", even "need to tarevl", but not
+                      # "need to be at" (a deadline, read further down)
+                      r"(?:i )?(?:want|need|have|got) to (?!be\b)[a-z]+|i'm going|i am going|"
+                      r"(?:travel|go|head|going|getting)|"
                       r"(?:can you )?(?:get|take) me|best way to (?:get|go)|trains?|trams?|"
                       r"(?:a|the) (?:train|tram)|"
                       r"(?:can|could) i (?:get|go|travel)(?: there)?|is it possible to get|"
@@ -333,6 +342,19 @@ def parse_simple(question, now=None):
             args["leave_after"] = _to_hhmm(m[3])
         if m[4] and _to_hhmm(m[4]):
             args["arrive_by"] = _to_hhmm(m[4])
+        if day:
+            args["date"] = day
+        return "plan_trip", args
+    # Just a destination ("to Parliament", after "need to travel"): from the user's
+    # location, if they've shared it (the tool says so if they haven't).
+    m = re.fullmatch(r"to\s+([a-z' ./-]+?(?:\s*#\d+)?)"
+                     rf"(?:\s+(?:at|after|leaving)\s+{_TIME})?(?:\s+(?:by|before)\s+{_TIME})?", q)
+    if m:
+        args = {"origin": "my location", "destination": m[1].strip()}
+        if m[2] and _to_hhmm(m[2]):
+            args["leave_after"] = _to_hhmm(m[2])
+        if m[3] and _to_hhmm(m[3]):
+            args["arrive_by"] = _to_hhmm(m[3])
         if day:
             args["date"] = day
         return "plan_trip", args

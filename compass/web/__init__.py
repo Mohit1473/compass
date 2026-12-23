@@ -150,6 +150,10 @@ def cards(answer, colours):
     return out[-3:]
 
 
+# Longest the AI may take over one answer on the site; after that the visitor gets the
+# timetable's answer (or a short apology) rather than a page that seems stuck.
+AI_BUDGET = 45
+
 # Victoria, roughly: a shared location outside this box isn't used.
 VICTORIA = (-39.3, -33.9, 140.9, 150.1)
 
@@ -223,7 +227,7 @@ class App:
         self.tools, self.llm, self.notes = tools, llm, list(notes)
         self.colours = colours or {}
         self.key = key or []
-        self.sessions = Sessions(lambda: Agent(tools, llm), clock=clock)
+        self.sessions = Sessions(lambda: Agent(tools, llm, budget=AI_BUDGET), clock=clock)
         self.visitors = Limiter(PER_VISITOR, PER_VISITOR_WINDOW, clock=clock)
         self.ai = Limiter(AI_PER_MINUTE, 60, clock=clock)
         # One question at a time: the timetable's database connection is shared, and a

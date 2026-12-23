@@ -11,7 +11,7 @@ import os
 import time
 
 from ..config import secret
-from .llm import Gemini, LLMError
+from .llm import Gemini, LLMError, out_of_time
 from .mistral import DEFAULT_MODEL as MISTRAL_DEFAULT, Groq, Mistral, is_groq, is_mistral
 
 KEYS = {"gemini": "GEMINI_API_KEY", "groq": "GROQ_API_KEY", "mistral": "MISTRAL_API_KEY"}
@@ -44,6 +44,9 @@ class Chain:
         error = None
         for i in range(self.active, len(self.clients)):
             client = self.clients[i]
+            client.give_up_at = getattr(self, "give_up_at", None)
+            if error is not None and out_of_time(self):
+                break
             try:
                 parts = client.generate(system, contents, declarations, temperature)
                 if i != self.active:
