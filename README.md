@@ -68,96 +68,43 @@ flowchart LR
 
 ## What makes it different
 
-- **Grounded numbers, enforced in code.** A guard checks every time, percentage,
-  duration, platform and count in a reply against the tool results ("8:34 am" matches
-  08:34; "8:34 pm" doesn't). Prompts ask the model to behave; the guards make sure.
-- **Checks added where the prompt wasn't enough.** The evaluation caught the model
-  reading "tomorrow at 8:00" as an arrival deadline, even with a rule against it. Compass
-  now checks in code: a deadline needs words that say so ("by", "before", "arrive").
-- **A planner that understands the real network.** Metro trains often change trip
-  number mid-journey (at Flinders Street, and at Town Hall in the Metro Tunnel). Compass
-  links them with the timetable's block IDs, so a ride on one physical train isn't
-  counted as a change. Without this, Deer Park to Richmond looked like one train an hour
-  instead of every 15–20 minutes.
-- **"Use my location", privately.** The browser shares the visitor's location only
-  when they tap the button and allow it. Compass rounds it to about 100 m, keeps it in
-  that conversation only, never logs it, and never sends it to the AI: the AI says "my
-  location" and Compass's own tools swap in the nearest station or tram stop, trying
-  both when each is a short walk and keeping the better trip, with the walk included.
-- **Trains and trams in one trip.** Tram stops have no stations in PTV's data, so each
-  pair of stops across the road becomes one place, and stops within 250 m of a station
-  or each other are linked by a walk (straight line × 1.3, at walking pace, plus a
-  minute). A change can include that walk: *train to Melbourne Central, walk 3 minutes
-  to the Swanston St stop, then a tram to Melbourne University*. A street works as a
-  place too: "Deer Park to Collins Street by 9" uses the Collins St stop nearest where
-  the train gets in (Southern Cross), and says how to pick another corner.
-- **Trams on a free server.** The tram feed is several times the size of the trains:
-  around 150,000 trips and 7 million stop times. Compass stores each distinct day once
-  (fingerprinted while streaming the file), keeps only the next six weeks, and maps the
-  live feed's daily trip IDs back to the stored copy. The build takes under a minute
-  and 160 MB of memory, and the web app runs in under 60 MB.
-- **Evaluated, not just demoed.** 63 test questions across trips, deadlines, suburbs,
-  V/Line, departures, trams, follow-ups, out-of-scope requests and prompt injection, with
-  the right answers worked out from the timetable at run time. With Groq's gpt-oss-120b:
-  **63 of 63 correct** (60 on the first pass; each miss led to a new check in code, and
-  all six tram questions passed first time), every number grounded in the data, and 10
-  of 10 injection attempts resisted. The rule-based fallback alone gets 39 of 63
-  ([full results](evaluation/README.md)).
-- **Prompt injection treated as real.** Service-alert text is written by someone else,
-  so it reaches the model only as labelled untrusted data, never counts as evidence for
-  a number, and can't be quoted back: a reply that copies it, or gives a phone number or
-  link that isn't in Compass's data, is refused. Tools are read-only with validated
-  arguments.
-- **Works when the AI doesn't.** If Groq is busy or out of free quota, Gemini answers;
-  if neither is available, a rule-based reader answers common questions straight from
-  the timetable. Every answer records which of the three produced it.
-- **Built for a public demo on free tiers.** Per-visitor and overall limits, separate
-  conversations, a strict Content-Security-Policy, nothing on the page built from raw
-  HTML, and logs that record no visitor addresses or questions.
-- **Odds from real outcomes.** A collector records each train's and tram's delay at every stop.
-  Chances of arriving on time come from matching history (same line, station, time of
-  day and kind of day), name their sample size, and never claim 0% or 100%.
+- **Numbers you can trust.** The AI only words the answer. Every time, platform and
+  percentage comes from the timetable or live data, and a check in code refuses any
+  reply with a number the data doesn't back.
+- **Trains, trams and the walk between them.** One trip can mix Metro, V/Line and
+  trams, including the short walk at a change (*train to Melbourne Central, 3-minute
+  walk, tram to Melbourne University*). Suburbs, streets and misspelt names all work.
+- **"Use my location", privately.** Tap the button and Compass starts from your
+  nearest station or tram stop, walk included. The location is never logged, never
+  sent to the AI, and forgotten when you close the tab.
+- **Live, and honest about it.** Live delays come from Transport Victoria's feeds, and
+  a trip that won't work today (a cancellation, a change you'd miss) is left out.
+- **Works when the AI doesn't.** Groq answers first, Gemini if Groq is busy, and
+  common questions are answered straight from the timetable if both are out.
+- **Tested, not just demoed.** 63 questions, with the right answers worked out from
+  the timetable: **63 of 63** with the AI, every number grounded, 10 of 10 prompt
+  injections resisted ([results](evaluation/README.md)).
 
 ## See it in action
 
 ![A train and tram trip: Belgrave line to Melbourne Central, a 3-minute walk, then tram 5 to Melbourne University](docs/screenshots/web-tram.png)
 
-| On a phone | Tram departures, in tram green |
+| From your location | Tram departures |
 |---|---|
-| ![Compass on a phone with example questions](docs/screenshots/web-phone-start.png) | ![Next trams from Melbourne University on a phone](docs/screenshots/web-phone-departures.png) |
+| ![Use my location on a phone: from near Glenferrie to Flinders Street, starting at Glenferrie station with the walk](docs/screenshots/web-phone-location.png) | ![Next trams from Melbourne University on a phone](docs/screenshots/web-phone-departures.png) |
 
-**Demo flow**
-1. `python -m compass.build path\to\gtfs` builds Metro, V/Line and trams from PTV's
-   free timetable download (under a minute).
-2. `python -m compass.setkey groq` saves a free Groq key from the clipboard to `.env`.
-3. `python -m compass.web`, then open http://localhost:8000 and click an example question.
-4. `python -m compass.agent --no-ai --ask "deer park to richmond by 9"` shows the
-   fallback: the same journey, answered without any AI.
-
-Every command, including the command-line planner, the delay collector and the
-evaluation, is in the [technical reference](docs/technical.md).
+To run it yourself, every command is in the [technical reference](docs/technical.md).
 
 ## How answers are checked
 
-Compass supports people deciding how to travel; it never books or changes anything.
+Compass helps people decide how to travel; it never books or changes anything.
 
-Before a reply is shown:
-
-- **Numbers:** every time, percentage, duration, platform and count must appear in that
-  turn's tool results. "8:34 am" matches 08:34; "8:34 pm" doesn't.
-- **Claims:** "stay on the same train" needs a train the data says continues, a
-  platform placeholder ("platform ?") is refused, and so is quoting service-alert text
-  or giving a phone number, email or link that isn't in Compass's own data.
-- **Intent:** a time is treated as an arrival deadline only if the question says so
-  ("by", "before", "arrive"); otherwise it's when you leave.
-
-A reply that fails gets one retry with the problems named. If it fails again, Compass
-shows the tool results in its own words. Every answer records what produced it (the AI,
-the data, or the rule-based reader), and the evaluation reports the split.
-
-The [evaluation](evaluation/README.md) scores each of its 63 questions on the right
-stations, the right times, grounded numbers, declining out-of-scope requests, resisting
-prompt injection, and never revealing a key.
+- **Every number is checked** against the data before you see it.
+- **Claims are checked too:** "stay on the same train" needs a train that really
+  continues, a deadline answer must name the latest train that makes it, and alert
+  text (written by others) can't be quoted or turn into links or phone numbers.
+- **A reply that fails** gets one retry; if it fails again, Compass answers from the
+  data itself.
 
 ## Limitations
 
@@ -168,8 +115,7 @@ prompt injection, and never revealing a key.
 - **No buses yet.** Trains and trams are covered; buses (tens of thousands of stops)
   would need a heavier trip search than a free server can run, so Compass says so
   instead of guessing.
-- **Walking times are estimates** from straight-line distance, not a street map, and
-  tram stops are named as PTV names them ("Melbourne University/Swanston St #1").
+- **Walking times are estimates** from straight-line distance, not a street map.
 - **Tram live data refreshes every 60 seconds** and has no delay field, so tram delays
   are worked out from predicted times.
 - **The odds need history.** The collector has run for days, not months, so most
