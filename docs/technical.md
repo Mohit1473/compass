@@ -242,17 +242,21 @@ python -m compass.web            # then open http://localhost:8000
   stop is nearest and a train station is within 1.2 km, a trip is planned from both,
   counting the walk, and the better one kept. The page allows geolocation for itself
   only (`Permissions-Policy: geolocation=(self)`).
-- **Plan a trip.** Besides the chat box, the page has From and To boxes like a maps
-  app, with a swap button and Leave now / Leave at / Arrive by. Suggestions come from
-  `GET /api/places?q=`: train stations, then suburbs (at most three), then tram stops,
-  ranked by names starting with the text, then a word starting with it, then close
-  spellings ("rokbak" finds Rockbank). A suburb named like a station is the station,
-  and tram stop numbers are left off. It reads names already in memory, never the
-  database or the AI, so suggestions take a few milliseconds and never wait behind a
-  question being answered; each visitor may look up 400 times in 10 minutes. Go sends
-  an ordinary question ("Deer Park to Richmond by 09:00 tomorrow", or "my location to
-  ..." when From is Your location), so it goes through the same agent and checks, and
-  the rule-based reader can answer it when the AI can't.
+- **One panel for trips and questions.** The bottom of the page has From and To boxes
+  like a maps app (with a swap button and Leave now / Leave at / Arrive by) and, under
+  them, a box for asking in your own words. Go sends whichever is filled in: the boxes
+  alone become an ordinary question ("Deer Park to Richmond by 09:00 tomorrow"); a typed
+  question goes with what the boxes say (place names only, 60 characters each, and the
+  time chosen), so "will I make it?" means that trip. The AI is told the boxes; the
+  rule-based reader plans them at the time asked, or the time chosen. Places and times
+  named in the question win. After an answer the trip folds into one line with "Edit
+  trip", so the answers keep most of the screen (about a fifth of it for the panel).
+  Suggestions come from `GET /api/places?q=`: train stations, then suburbs (at most
+  three), then tram stops, ranked by names starting with the text, then a word starting
+  with it, then close spellings ("rokbak" finds Rockbank). A suburb named like a station
+  is the station, and tram stop numbers are left off. It reads names already in memory,
+  never the database or the AI, so suggestions take a few milliseconds and never wait
+  behind a question being answered; each visitor may look up 400 times in 10 minutes.
 - **Live trams.** Yarra Trams' trip updates have no delay field (since 2025), so delays
   are worked out as predicted minus timetabled time, after mapping the live trip to its
   stored copy. The tram feeds refresh every 60 seconds and share the 24-calls-a-minute

@@ -107,11 +107,21 @@ class Agent:
         self.facts = []           # past turns' tool results (numbers a follow-up may reuse)
         self.asked = []           # past questions, to check what the user actually said
         self.here = None          # (lat, lon) if the user shared their location, ~100 m
+        self.trip = None          # (from, to) from the page's trip boxes, if filled in
 
     def set_location(self, lat=None, lon=None):
         """The user's location for this conversation, rounded to about 100 m; None
         forgets it. It's only ever passed to Compass's own tools, never to the AI."""
         self.here = None if lat is None or lon is None else (round(lat, 3), round(lon, 3))
+
+    def set_trip(self, origin=None, destination=None, when=None):
+        """What the page's From and To boxes say, so "what's my ETA?" in the chat means
+        that trip. Place names only (letters, digits, spaces, / ' . - #), 60 characters
+        each; anything else forgets it. `when` is the time chosen beside them, like
+        "by 09:00 tomorrow" or "at 07:30 today", or None for now."""
+        clean = [_box(origin), _box(destination)]
+        when = when.strip().lower() if isinstance(when, str) else ""
+        self.trip = (*clean, when if _WHEN.fullmatch(when) else "") if all(clean) else None
 
     def _place_here(self, args):
         """Where the AI says "my location", put the user's location (as "@lat,lon")."""
@@ -132,6 +142,13 @@ class Agent:
                      "(here, near me, from my place, where I am), pass \"my location\" as the "
                      "place: the tool finds the nearest station or tram stop and says how far "
                      "it is to walk. Tell them which one it used and the walk.")
+        if self.trip:
+            when = (f", {self.trip[2].replace('by ', 'arriving by ').replace('at ', 'leaving at ')}"
+                    if self.trip[2] else ", leaving now")
+            text += (f"\n\nThe trip boxes on the page say From: \"{self.trip[0]}\" and To: "
+                     f"\"{self.trip[1]}\"{when}. When a question is about their trip without "
+                     "naming places (when do I get there, my ETA, will I make it, when should "
+                     "I leave), plan that trip. Places and times the question names come first.")
         return text
 
     def ask(self, question):
@@ -233,6 +250,14 @@ class Agent:
         rules can't answer, or answer only with an error, gets a short apology; the reason
         stays in the answer's note."""
         request = parse_simple(question, self.now())
+        if request is not None and any(
+                isinstance(v, str) and re.fullmatch(_TIME, v.strip())
+                for k, v in request[1].items() if k in ("station", "origin", "destination")):
+            request = None          # "next train at 7:30": a time read as a station
+        if request is None and self.trip and TRIP_WORDS.search(question):
+            # "What's my ETA if I leave now?": the trip in the boxes, at the time asked.
+            when = " ".join(m[0] for m in TRIP_TIMES.finditer(question.lower())) or self.trip[2]
+            request = parse_simple(f"{self.trip[0]} to {self.trip[1]} {when}", self.now())
         if request is None and self.here and NEAR_ME.search(question):
             request = ("next_departures", {"station": "my location"})
         if request is not None:
@@ -256,6 +281,26 @@ class Agent:
         results = [{"tool": name, "args": args, "result": result}]
         self.facts = ([result] + self.facts)[:12]
         return Answer(render(results), "offline", results, 0, note=why)
+
+
+# A question about "my trip" that names no places: the page's trip boxes say where.
+TRIP_WORDS = re.compile(r"\b(?:eta|arrive|arrival|get there|get in|reach|make it|leave|"
+                        r"leaving|depart|when|how long|trip|journey|next|latest|last|first|"
+                        r"train|tram|by \d)", re.I)
+TRIP_TIMES = re.compile(r"\b(?:tomorrow|(?:at|after|leaving|by|before)\s+"
+                        r"\d{1,2}(?:[:.]\d{2})?\s*(?:am|pm)?)\b", re.I)
+_BOX = re.compile(r"[A-Za-z0-9 /'.#-]{2,60}")
+_WHEN = re.compile(r"(?:(?:by|at) (?:[01]\d|2[0-3]):[0-5]\d(?: (?:today|tomorrow))?)?")
+
+
+def _box(value):
+    """A trip box's place name, or None if it isn't one."""
+    if not isinstance(value, str):
+        return None
+    value = re.sub(r"\s+", " ", value).strip()
+    if value.lower() == "your location":
+        value = "my location"
+    return value if _BOX.fullmatch(value) else None
 
 
 # -- a tiny reader for when the model is unavailable

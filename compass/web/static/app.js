@@ -4,9 +4,7 @@
 
 (function () {
   const conversation = document.getElementById("conversation");
-  const form = document.getElementById("ask");
   const box = document.getElementById("question");
-  const send = document.getElementById("send");
   let session = null;      // kept in memory only: a new tab is a new conversation
   let here = null;         // the visitor's location, if they share it: memory only
 
@@ -18,14 +16,14 @@
   function showHere(note) {
     hereButton.setAttribute("aria-pressed", String(Boolean(here)));
     hereLabel.textContent = here ? "Using your location" : "Use my location";
-    box.placeholder = here ? "Where are you going from here?" : "Where are you going?";
+    askHint();
     hereNote.textContent = note !== undefined ? note
       : here ? "Only for this conversation, never stored. Tap again to stop." : "";
   }
   hereButton.addEventListener("click", () => {
     if (here) {
       here = null; showHere("");
-      if (fromBox.dataset.here) setFrom("");
+      if (fromBox.dataset.here) { setFrom(""); expand(); }
       return;
     }
     if (!navigator.geolocation) { showHere("This browser can't share its location."); return; }
@@ -34,7 +32,8 @@
       here = { lat: Math.round(pos.coords.latitude * 1000) / 1000,
                lon: Math.round(pos.coords.longitude * 1000) / 1000 };
       showHere();
-      if (tripMode()) { setFrom(YOUR_LOCATION); toBox.focus(); } else { box.focus(); }
+      if (!fromBox.value || fromBox.dataset.here) { setFrom(YOUR_LOCATION); expand(); toBox.focus(); }
+      else { box.focus(); }
     }, (err) => {
       here = null;
       showHere(err.code === 1 ? "Location is blocked: allow it for this site in your browser to use it."
@@ -66,19 +65,77 @@
   const dayBox = document.getElementById("day");
   const tripNote = document.getElementById("trip-note");
   const go = document.getElementById("go");
-  const modes = document.querySelectorAll(".mode");
-  function tripMode() { return !trip.hidden; }
-  function setMode(mode) {
-    modes.forEach((m) => m.setAttribute("aria-pressed", String(m.dataset.mode === mode)));
-    trip.hidden = mode !== "trip";
-    form.hidden = mode === "trip";
-    closeList();
-    if (mode === "trip") {
-      if (here && !fromBox.value) setFrom(YOUR_LOCATION);
-      (fromBox.value ? toBox : fromBox).focus();
-    } else { box.focus(); }
+  const details = document.getElementById("details");
+  const summary = document.getElementById("summary");
+  const summaryTrip = document.getElementById("summary-trip");
+
+  // After an answer the trip folds into one line, so the answers get the screen;
+  // "Edit trip" (or tapping the line) opens the boxes again.
+  function mark(cls, path) {
+    const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+    svg.setAttribute("viewBox", "0 0 24 24"); svg.setAttribute("class", cls);
+    svg.setAttribute("aria-hidden", "true");
+    path.forEach(([tag, attrs]) => {
+      const shape = document.createElementNS("http://www.w3.org/2000/svg", tag);
+      Object.entries(attrs).forEach(([k, v]) => shape.setAttribute(k, v));
+      svg.appendChild(shape);
+    });
+    return svg;
   }
-  modes.forEach((m) => m.addEventListener("click", () => setMode(m.dataset.mode)));
+  function collapse() {
+    const t = tripBoxes();
+    if (!t) return;
+    const ends = el("span", "sum-ends");
+    ends.appendChild(mark("from-mark", [["circle", { cx: 12, cy: 12, r: 6.5 }]]));
+    // Short names on one line: "RMIT University", not "RMIT University/Swanston St".
+    const short = (name) => name.split("/")[0];
+    ends.appendChild(el("span", "name", fromBox.dataset.here ? YOUR_LOCATION : short(t.from)));
+    ends.appendChild(el("span", "arrow", "→"));
+    ends.appendChild(mark("to-mark", [["path", { d: "M12 21s-6.5-6.1-6.5-11.2A6.5 6.5 0 0 1 18.5 9.8C18.5 14.9 12 21 12 21z" }],
+                                      ["circle", { cx: 12, cy: 9.8, r: 2.4 }]]));
+    ends.appendChild(el("span", "name", short(t.to)));
+    summaryTrip.replaceChildren(ends, el("span", "sum-when", whenText()));
+    details.hidden = true; summary.hidden = false;
+    document.getElementById("here-row").hidden = true;
+    go.textContent = "Ask";
+    askHint();
+  }
+  function expand() {
+    details.hidden = false; summary.hidden = true;
+    document.getElementById("here-row").hidden = false;
+    go.textContent = "Go";
+    askHint();
+  }
+  function collapsed() { return details.hidden; }
+  [summaryTrip, document.getElementById("edit")].forEach((b) => b.addEventListener("click", () => {
+    expand(); toBox.focus();
+  }));
+
+  // What the boxes say goes with every question, so "what's my ETA?" typed in the
+  // chat means this trip.
+  // Compass gets the 24-hour time (no doubt about 12:30); the visitor sees AM or PM.
+  function whenWords() {
+    if (whenBox.value === "now") return "";
+    return `${whenBox.value === "by" ? "by" : "at"} ${clock24()} ${dayBox.value}`;
+  }
+  function whenText() {
+    if (whenBox.value === "now") return "Leave now";
+    const time = `${hourBox.value}:${minuteBox.value} ${ampmBox.value}`;
+    return `${whenBox.value === "by" ? "Arrive by" : "Leave at"} ${time} · ${capital(dayBox.value)}`;
+  }
+  function tripBoxes() {
+    const from = fromBox.dataset.here ? "my location" : fromBox.value.trim();
+    const to = toBox.value.trim();
+    if (!from || !to) return null;
+    const when = whenWords();
+    return when ? { from, to, when } : { from, to };
+  }
+  function askHint() {
+    box.placeholder = collapsed() ? "Ask a follow-up"
+      : tripBoxes() ? "Optional: ask, e.g. will I make it?"
+        : "Or ask in your own words, e.g. next trams from RMIT";
+    if (!box.value) resize();
+  }
 
   function setFrom(value) {
     fromBox.value = value;
@@ -156,6 +213,8 @@
   [fromBox, toBox].forEach((b) => {
     b.addEventListener("input", () => {
       if (b === fromBox && b.dataset.here) delete b.dataset.here;
+      tripNote.textContent = "";
+      askHint();
       clearTimeout(timer); timer = setTimeout(() => suggest(b), 150);
     });
     b.addEventListener("focus", () => suggest(b));
@@ -193,30 +252,38 @@
     const timed = whenBox.value !== "now";
     timeBox.hidden = dayBox.hidden = !timed;
     if (timed && !clockSet) { setClock(); clockSet = true; }
+    askHint();
   });
+  // Go: the boxes, the question, or both. The boxes alone plan the trip; a question
+  // goes with whatever the boxes say, so "will I make it?" means this trip.
   trip.addEventListener("submit", (e) => {
     e.preventDefault();
     closeList();
+    const text = box.value.trim();
     const from = fromBox.value.trim(), to = toBox.value.trim();
-    if (!from || !to) {
-      tripNote.textContent = !from ? "Add where you're starting from." : "Add where you're going.";
-      (!from ? fromBox : toBox).focus();
+    if (!text && !(from && to)) {
+      tripNote.textContent = from ? "Add where you're going, or ask a question."
+        : to ? "Add where you're starting from, or ask a question."
+          : "Type where you're going, or ask a question.";
+      (from ? toBox : fromBox).focus();
       return;
     }
-    if (fromBox.dataset.here && !here) {
+    if (fromBox.dataset.here && !here && !text) {
       tripNote.textContent = "Allow your location first, or type where you're starting from.";
       return;
     }
     tripNote.textContent = "";
-    // Compass gets the 24-hour time (no doubt about 12:30); the visitor sees AM or PM.
-    let question = `${fromBox.dataset.here ? "my location" : from} to ${to}`;
-    let shown = `${fromBox.dataset.here ? YOUR_LOCATION : from} to ${to}`;
-    if (whenBox.value !== "now") {
-      const word = whenBox.value === "by" ? "by" : "at";
-      question += ` ${word} ${clock24()} ${dayBox.value}`;
-      shown += ` ${word} ${hourBox.value}:${minuteBox.value} ${ampmBox.value} ${dayBox.value}`;
+    const fromName = fromBox.dataset.here ? YOUR_LOCATION : from;
+    const when = whenBox.value === "now" ? "" : ` ${whenText().replace(/^Arrive by/, "by").replace(/^Leave at/, "at").replace(" · ", " ").toLowerCase()}`;
+    const plain = `${fromName} to ${to}${when}`;
+    box.value = ""; resize();
+    if (!text) {
+      ask(`${fromBox.dataset.here ? "my location" : from} to ${to}${whenWords() ? ` ${whenWords()}` : ""}`, plain);
+    } else if (from && to && !collapsed()) {
+      ask(text, text, `Trip: ${plain}`);
+    } else {
+      ask(text);
     }
-    ask(question, shown);
   });
 
   function el(tag, cls, text) {
@@ -510,13 +577,15 @@
     node.scrollIntoView({ behavior: smooth ? "smooth" : "auto", block: "start" });
   }
 
-  async function ask(question, shown) {
+  async function ask(question, shown, about) {
     if (busy || !question.trim()) return;
-    busy = true; send.disabled = true; go.disabled = true;
+    busy = true; go.disabled = true;
     const welcome = document.getElementById("welcome");
     if (welcome) welcome.remove();
     const mine = turn("you");
-    mine.appendChild(el("p", null, shown || question));
+    const said = el("p", null, shown || question);
+    if (about) said.appendChild(el("span", "about", about));
+    mine.appendChild(said);
     const reply = turn("compass");
     // Steps every answer goes through, shown while it's on its way.
     const waiting = el("p", "thinking", "Thinking");
@@ -529,7 +598,7 @@
     try {
       const res = await fetch("/api/ask", {
         method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ question, session, location: here }),
+        body: JSON.stringify({ question, session, location: here, trip: tripBoxes() }),
       });
       let data = {};
       try { data = await res.json(); } catch (e) { data = {}; }
@@ -544,13 +613,13 @@
       if (data.location_note) { here = null; showHere(data.location_note); }
       if (data.text) reply.appendChild(words(data.text));
       (data.cards || []).forEach((c) => reply.appendChild(c.kind === "trip" ? tripCard(c) : departuresCard(c)));
+      if (tripBoxes()) collapse();
     } catch (e) {
       timers.forEach(clearTimeout);
       waiting.remove();
       reply.appendChild(el("p", "problem", "Couldn't reach Compass. Check your connection and try again."));
     } finally {
-      busy = false; send.disabled = false; go.disabled = false;
-      if (!tripMode()) box.focus();
+      busy = false; go.disabled = false;
     }
   }
 
@@ -561,16 +630,10 @@
     box.style.overflowY = box.scrollHeight > 144 ? "auto" : "hidden";
   }
 
-  form.addEventListener("submit", (e) => {
-    e.preventDefault();
-    const q = box.value;
-    box.value = ""; resize();
-    ask(q);
-  });
   box.addEventListener("keydown", (e) => {
-    if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); form.requestSubmit(); }
+    if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); trip.requestSubmit(); }
   });
-  box.addEventListener("input", resize);
+  box.addEventListener("input", () => { tripNote.textContent = ""; resize(); });
   document.querySelectorAll("[data-ask]").forEach((b) =>
     b.addEventListener("click", () => ask(b.getAttribute("data-ask"))));
 })();

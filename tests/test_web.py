@@ -374,3 +374,16 @@ class TestPlaceSuggestions(unittest.TestCase):
             httpd.server_close()
         self.assertEqual(res.status, 200)
         self.assertEqual(data["places"][0], {"name": "Alpha", "kind": "Station"})
+
+
+class TestTripBoxesInChat(unittest.TestCase):
+    def test_boxes_reach_the_conversation(self):
+        app = make_app()
+        reply = app.ask("v", {"question": "what's my ETA if I leave at 7:58?",
+                              "trip": {"from": "Alpha", "to": "Central"}})
+        self.assertEqual(reply.status, 200)
+        self.assertEqual(reply.body["cards"][0]["kind"], "trip")
+        session = reply.body["session"]
+        reply = app.ask("v", {"question": "what's my ETA?", "session": session,
+                              "trip": "Alpha to Central"})               # not boxes: ignored
+        self.assertEqual(reply.body["cards"], [])

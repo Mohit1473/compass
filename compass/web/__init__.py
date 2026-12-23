@@ -3,7 +3,8 @@
     python -m compass.web                 # http://127.0.0.1:8000
     python -m compass.web --host 0.0.0.0 --port 7860   # when hosting
 
-POST /api/ask {"question": "...", "session": "..."} returns the answer text, who
+POST /api/ask {"question": "...", "session": "...", "trip": {"from": "...", "to": "...",
+"when": "by 09:00 tomorrow"}} (trip: what the From and To boxes say, if filled in) returns the answer text, who
 answered it, and journey cards built from the tool results. GET /api/places?q=rich
 suggests stations, tram stops and suburbs for the From and To boxes. GET /api/health
 says what is switched on. Everything else is a fixed list of static files.
@@ -306,6 +307,9 @@ class App:
                                      "used.")
                     where = None
                 agent.set_location(*(where or (None, None)))
+            trip = payload.get("trip")
+            agent.set_trip(*((trip.get("from"), trip.get("to"), trip.get("when"))
+                             if isinstance(trip, dict) else (None, None)))
             if self.llm is not None and not self.ai.allow():
                 answer = agent.offline(question, "the AI is busy with other people's questions",
                                        temporary=True)

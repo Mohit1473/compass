@@ -14,13 +14,14 @@ a tool, and a guard checks each one before you see it.
 **Live demo:** [compass-y753.onrender.com](https://compass-y753.onrender.com) (free hosting:
 the first visit after a quiet spell takes about a minute while the server wakes up)
 
-![Compass answering a Deer Park to Richmond question with a journey card: V/Line to Southern Cross, change, Frankston line to Richmond](docs/screenshots/web-journey.png)
+![Compass planning Deer Park to Richmond, arriving by 9:00 am: the journey card shows V/Line to Southern Cross and the Frankston line to Richmond, with the latest train that makes it; the trip is folded into one line at the bottom, ready for a follow-up](docs/screenshots/web-journey.png)
 
 ## How it works
 
-1. **Ask in your own words,** or fill in From and To. A suburb ("I live in Point
-   Cook"), a station, a deadline ("by 9"), a leaving time ("at 7:50am"), or a
-   follow-up ("and the one after?"). The From and To boxes suggest places as you type.
+1. **Fill in From and To, ask in your own words, or both.** The boxes suggest places as
+   you type; the question can be anything from "I live in Point Cook, how do I get to
+   Richmond by 9?" to "will I make it?" about the trip in the boxes, or a follow-up
+   ("and the one after?").
 2. **The model chooses tools.** It can only reach facts through five read-only tools:
    find a station, plan a trip, list departures, find the nearest stations to a
    suburb, and check a line's status.
@@ -73,9 +74,9 @@ flowchart LR
 ## See it in action
 
 <p align="center">
-  <img src="docs/screenshots/web-phone-plan.png" width="320" alt="Plan a trip on a phone: From is Your location, and typing rmit in To suggests the RMIT University tram stop, arriving by 9:00 AM tomorrow">
+  <img src="docs/screenshots/web-phone-plan.png" width="320" alt="On a phone: From is Your location, typing rmit in To suggests the RMIT University tram stop, arriving by 9:00 AM tomorrow, with a box to ask about the trip">
   &nbsp;
-  <img src="docs/screenshots/web-phone-trip.png" width="320" alt="The answer: from Glenferrie station, a short walk from the visitor, by train to Melbourne Central and a 5-minute walk to RMIT, with the latest train that makes 9:00">
+  <img src="docs/screenshots/web-phone-trip.png" width="320" alt="Will I make it? The answer: from Glenferrie station, by train to Melbourne Central and a 5-minute walk to RMIT, the latest train that makes 9:00, and the trip folded into one line">
 </p>
 
 To run it yourself, every command is in the [technical reference](docs/technical.md).
