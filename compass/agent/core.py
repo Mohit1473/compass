@@ -278,6 +278,10 @@ class Agent:
             # The rules guessed at a long question and missed ("'how do i get' isn't a
             # station"): better to say sorry than to show the guess.
             return Answer(BUSY_REPLY, "offline", note=why)
+        if "hasn't shared their location" in str(result.get("error", "")):
+            # The tool's words are for the AI; the visitor gets a question.
+            return Answer("Where are you starting from? Tap \"Use my location\", or type a "
+                          "station, tram stop or suburb in From.", "offline", note=why)
         results = [{"tool": name, "args": args, "result": result}]
         self.facts = ([result] + self.facts)[:12]
         return Answer(render(results), "offline", results, 0, note=why)

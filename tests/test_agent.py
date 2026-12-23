@@ -831,3 +831,10 @@ class TripBoxes(unittest.TestCase):
         agent.set_trip("Alpha", "Central")
         agent.set_trip(None, None)                       # emptied boxes: forgotten
         self.assertIsNone(agent.trip)
+
+
+class NoStartingPoint(unittest.TestCase):
+    def test_a_destination_alone_asks_where_from(self):
+        answer = Agent(tools(), None).ask("need to travel to Central")
+        self.assertIn("Where are you starting from?", answer.text)
+        self.assertNotIn("the user", answer.text)
