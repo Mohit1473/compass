@@ -66,6 +66,17 @@ def _km(distance_text):
 HERE = re.compile(r"^@(-?\d{1,2}\.\d{1,6}),(-?\d{1,3}\.\d{1,6})$")
 HERE_WORDS = {"my location", "current location", "my current location", "here", "near me",
               "where i am", "me", "nearby", "my place"}
+# However a model words it: "your location", "the user's current location", "current
+# position", "user location", "here", "near me".
+_HERE_TEXT = re.compile(r"(?:(?:my|your|the|the user'?s?|users?|current)\s+)*"
+                        r"(?:location|position|place|gps|whereabouts)"
+                        r"|here|right here|near me|nearby|me|where i am|where you are")
+
+
+def is_here(text):
+    """Whether a place argument means the user's own location."""
+    words = " ".join(str(text).lower().replace("(", " ").replace(")", " ").split()).strip(" .")
+    return words in HERE_WORDS or bool(_HERE_TEXT.fullmatch(words))
 HERE_MAX_METRES = 5000       # no stop this close: ask for a station or suburb instead
 HERE_TRY_STATION = 1200      # a train station this close is tried too, when a tram stop is nearer
 WALK_PACE = 1.2              # metres a second, on streets about 1.3 times the straight line
@@ -259,7 +270,7 @@ class Tools:
         here = HERE.match(text)
         if here:
             return self._from_here(float(here[1]), float(here[2]), notes)
-        if text.lower().strip(" .") in HERE_WORDS:
+        if is_here(text):
             raise ToolError("the user hasn't shared their location: ask them to tap \"Use my "
                             "location\", or to name a station or suburb")
         matches = self.tt.find_station(text)

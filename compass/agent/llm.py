@@ -20,6 +20,39 @@ SKIP_WORDS = ("image", "tts", "audio", "live", "embedding", "exp", "vision",
               "thinking", "computer", "robotics", "native")
 
 
+# Signatures only work with the model that made them. History from another model (Groq,
+# or another Gemini after a switch) has none or the wrong one, and Gemini 3 rejects a
+# function call without one: Google's documented value for such history skips the check.
+BY = "_by"
+SKIP_SIGNATURE = "skip_thought_signature_validator"
+
+
+def for_model(contents, model):
+    """The conversation as `model` should see it: our private marks removed, its own
+    signatures kept exactly, and others' replaced on function calls (and dropped from
+    other parts), so a mixed conversation isn't refused."""
+    out = []
+    for block in contents:
+        if block.get("role") != "model":
+            out.append(block)
+            continue
+        parts, first_call = [], True
+        for part in block.get("parts") or []:
+            mine = part.get(BY) == model
+            clean = {k: v for k, v in part.items() if k != BY}
+            if "functionCall" in clean:
+                if first_call and not (mine and clean.get("thoughtSignature")):
+                    clean["thoughtSignature"] = SKIP_SIGNATURE
+                elif not first_call and not mine:
+                    clean.pop("thoughtSignature", None)
+                first_call = False
+            elif not mine:
+                clean.pop("thoughtSignature", None)
+            parts.append(clean)
+        out.append(dict(block, parts=parts))
+    return out
+
+
 def out_of_time(client, wait=0):
     """Whether waiting `wait` more seconds would pass the client's give_up_at (a
     time.monotonic() moment the agent sets for each answer; None means no limit)."""
@@ -187,6 +220,7 @@ class Gemini:
     def _generate(self, system, contents, declarations, temperature=0.2):
         """One generateContent call. Returns the model's list of parts."""
         model = self.resolve_model()
+        contents = for_model(contents, model)
         config = {"temperature": temperature, "maxOutputTokens": 2048}
         if self.thinking:
             config["thinkingConfig"] = {"thinkingLevel": self.thinking}
@@ -214,4 +248,5 @@ class Gemini:
         if not parts:
             raise LLMError("Gemini gave an empty answer "
                            f"({candidates[0].get('finishReason', 'no reason given')})")
-        return parts
+        # Remember which model wrote each part: its signatures are only good for that model.
+        return [dict(p, **{BY: model}) for p in parts]

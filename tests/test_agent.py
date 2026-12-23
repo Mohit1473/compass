@@ -225,7 +225,7 @@ class TestGeminiClient(unittest.TestCase):
     def test_request_shape(self):
         fetch = FakeFetch({"candidates": [{"content": {"parts": [{"text": "hi"}]}}]})
         parts = Gemini("KEY123", "gemini-9-flash", fetch).generate("sys", [], [{"name": "x"}])
-        self.assertEqual(parts, [{"text": "hi"}])
+        self.assertEqual(plain(parts), [{"text": "hi"}])
         method, url, body = fetch.requests[0]
         self.assertTrue(url.endswith("/models/gemini-9-flash:generateContent"))
         self.assertNotIn("KEY123", url)
@@ -243,7 +243,7 @@ class TestGeminiClient(unittest.TestCase):
                 raise LLMError("Gemini returned HTTP 400: thinking level not supported")
             return {"candidates": [{"content": {"parts": [{"text": "ok"}]}}]}
         client = Gemini("K", "m", picky)
-        self.assertEqual(client.generate("s", [], []), [{"text": "ok"}])
+        self.assertEqual(plain(client.generate("s", [], [])), [{"text": "ok"}])
         self.assertIsNone(client.thinking)
         self.assertEqual(len(calls), 2)
 
@@ -268,7 +268,7 @@ class TestGeminiClient(unittest.TestCase):
                 raise LLMError("couldn't reach Gemini (TimeoutError)", busy=True)
             return {"candidates": [{"content": {"parts": [{"text": "ok"}]}}]}
         client = Gemini("K", "gemini-3.5-flash", fetch, sleep=naps.append)
-        self.assertEqual(client.generate("s", [], []), [{"text": "ok"}])
+        self.assertEqual(plain(client.generate("s", [], [])), [{"text": "ok"}])
         self.assertEqual((len(attempts), naps, client.retried, client.switched),
                          (2, [Gemini.RETRY_PAUSE], 1, []))
 
@@ -296,7 +296,7 @@ class TestGeminiClient(unittest.TestCase):
                 raise LLMError("Gemini is overloaded right now", busy=True)
             return {"candidates": [{"content": {"parts": [{"text": "ready"}]}}]}
         client = Gemini("K", None, fetch, sleep=lambda s: None)
-        self.assertEqual(client.generate("s", [], []), [{"text": "ready"}])
+        self.assertEqual(plain(client.generate("s", [], [])), [{"text": "ready"}])
         self.assertEqual(tried, ["gemini-3.8-flash", "gemini-3.8-flash", "gemini-3.6-flash"])
         self.assertEqual((client.model, client.switched), ("gemini-3.6-flash", ["gemini-3.8-flash"]))
         client.generate("s", [], [])                     # stays on the working model
@@ -341,7 +341,7 @@ class TestGeminiClient(unittest.TestCase):
                                busy=True, move_on=True)
             return {"candidates": [{"content": {"parts": [{"text": "ready"}]}}]}
         client = Gemini("K", None, fetch, sleep=naps.append)
-        self.assertEqual(client.generate("s", [], []), [{"text": "ready"}])
+        self.assertEqual(plain(client.generate("s", [], [])), [{"text": "ready"}])
         # The slow one once (no second minute-long wait), the overloaded Lite twice, the
         # retired ones once each and not counted, so the limit of 2 switches still
         # reaches a model that answers.
@@ -397,6 +397,11 @@ class ScriptedLLM:
         if isinstance(reply, Exception):
             raise reply
         return reply
+
+
+def plain(parts):
+    """Parts without Compass's private mark of which model wrote them."""
+    return [{k: v for k, v in p.items() if k != "_by"} for p in parts]
 
 
 def call(name, **args):
@@ -712,3 +717,45 @@ class TimeLimit(unittest.TestCase):
                          "sunshine station")
         self.assertEqual(parse_simple("I need to be at Flinders Street by 9am. Latest train "
                                       "from Glenferrie?")[1]["origin"], "glenferrie")
+        self.assertEqual(parse_simple("can i reach southern cross by 8pm"),
+                         ("plan_trip", {"origin": "my location", "destination": "southern cross",
+                                        "arrive_by": "20:00"}))
+        self.assertEqual(parse_simple("how do i get to richmond from glenferrie"),
+                         ("plan_trip", {"origin": "glenferrie", "destination": "richmond"}))
+
+
+class Signatures(unittest.TestCase):
+    """Gemini 3 needs each function call's signature back, from the same model."""
+
+    def test_own_signatures_kept_others_replaced(self):
+        from compass.agent.llm import SKIP_SIGNATURE, for_model
+        fc = {"functionCall": {"name": "plan_trip", "args": {}}}
+        history = [
+            {"role": "user", "parts": [{"text": "q1"}]},
+            {"role": "model", "parts": [dict(fc, thoughtSignature="mine", _by="gemini-a")]},
+            {"role": "user", "parts": [{"functionResponse": {"name": "plan_trip"}}]},
+            {"role": "model", "parts": [dict(fc)]},                        # from Groq: none
+            {"role": "model", "parts": [dict(fc, thoughtSignature="theirs", _by="gemini-b"),
+                                        dict(fc, _by="gemini-b"),
+                                        {"text": "x", "thoughtSignature": "t", "_by": "gemini-b"}]},
+        ]
+        out = for_model(history, "gemini-a")
+        self.assertEqual(out[1]["parts"][0]["thoughtSignature"], "mine")   # untouched
+        self.assertNotIn("_by", json.dumps(out))                             # never sent
+        self.assertEqual(out[3]["parts"][0]["thoughtSignature"], SKIP_SIGNATURE)
+        self.assertEqual(out[4]["parts"][0]["thoughtSignature"], SKIP_SIGNATURE)
+        self.assertNotIn("thoughtSignature", out[4]["parts"][1])             # parallel call
+        self.assertNotIn("thoughtSignature", out[4]["parts"][2])             # foreign text
+        self.assertEqual(history[3]["parts"][0], fc)                          # not changed
+
+    def test_the_client_sends_the_cleaned_history(self):
+        sent = []
+        def fetch(method, url, body=None):
+            sent.append(body)
+            return {"candidates": [{"content": {"parts": [{"text": "ok"}]}}]}
+        client = Gemini("K", "gemini-a", fetch)
+        history = [{"role": "user", "parts": [{"text": "q"}]},
+                   {"role": "model", "parts": [{"functionCall": {"name": "x", "args": {}}}]}]
+        self.assertEqual(client.generate("s", history, []), [{"text": "ok", "_by": "gemini-a"}])
+        self.assertEqual(sent[-1]["contents"][1]["parts"][0]["thoughtSignature"],
+                         "skip_thought_signature_validator")

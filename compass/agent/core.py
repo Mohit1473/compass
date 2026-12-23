@@ -19,7 +19,7 @@ from datetime import datetime, timedelta
 from ..config import TZ
 from . import guard
 from .llm import LLMError
-from .tools import HERE_WORDS
+from .tools import is_here
 
 MAX_MODEL_CALLS = 4
 MAX_TOOL_CALLS_PER_STEP = 4
@@ -118,7 +118,7 @@ class Agent:
         out = dict(args)
         for key in ("origin", "destination", "station"):
             value = out.get(key)
-            if isinstance(value, str) and value.lower().strip(" .") in HERE_WORDS:
+            if isinstance(value, str) and is_here(value):
                 out[key] = f"@{self.here[0]:.3f},{self.here[1]:.3f}"
         return out
 
@@ -275,6 +275,8 @@ def _to_hhmm(text):
 
 
 # Openings people put before "to <place>" or "from <place>".
+_REACH = re.compile(r"^(?:(?:can|could|will|would|do|how (?:do|can|could|would)) i |i |to )?"
+                    r"(?:reach|make it to|be at|arrive at|get to|go to|travel to|head to)\s+")
 _LEAD_IN = re.compile(r"^(?:how (?:do|can|should|would) i (?:get|go|travel)|how to (?:get|go)|"
                       r"what(?:'s| is) the (?:best|quickest|fastest) way to (?:get|go)|"
                       # "need to travel", "i want to go", even "need to tarevl", but not
@@ -305,6 +307,8 @@ def parse_simple(question, now=None):
         if rest.startswith("to "):
             q = f"{home[1].strip()} {rest}"
     else:
+        # "can I reach Southern Cross by 8pm", "how do I reach X": a destination only.
+        q = _REACH.sub("to ", q)
         q = _LEAD_IN.sub("", q).strip()
     # "I need to be at Flinders Street by 9am. Latest train from Glenferrie?"
     m = re.search(r"(?:need|have|want|must|got) to be (?:at|in) ([a-z' -]+?) by " + _TIME +
@@ -340,6 +344,18 @@ def parse_simple(question, now=None):
                   rf"(?:\s+(?:at|after|leaving)\s+{_TIME})?(?:\s+(?:by|before)\s+{_TIME})?$", q)
     if m:
         args = {"origin": m[1].strip(), "destination": m[2].strip()}
+        if m[3] and _to_hhmm(m[3]):
+            args["leave_after"] = _to_hhmm(m[3])
+        if m[4] and _to_hhmm(m[4]):
+            args["arrive_by"] = _to_hhmm(m[4])
+        if day:
+            args["date"] = day
+        return "plan_trip", args
+    # "to Richmond from Glenferrie": the same trip, the other way round.
+    m = re.fullmatch(r"to\s+([a-z' ./-]+?(?:\s*#\d+)?)\s+from\s+([a-z' ./-]+?(?:\s*#\d+)?)"
+                     rf"(?:\s+(?:at|after|leaving)\s+{_TIME})?(?:\s+(?:by|before)\s+{_TIME})?", q)
+    if m:
+        args = {"origin": m[2].strip(), "destination": m[1].strip()}
         if m[3] and _to_hhmm(m[3]):
             args["leave_after"] = _to_hhmm(m[3])
         if m[4] and _to_hhmm(m[4]):
