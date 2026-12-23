@@ -549,7 +549,25 @@ class Tools:
             journeys, when = self._before_deadline(o.station_id, d.station_id, deadline)
         return journeys, when, deadline
 
-    def _trip_result(self, o, d, journeys, when, deadline, notes):
+    @staticmethod
+    def _why_not(status, journey):
+        """(short label, explanation) for a trip that doesn't work with the live times."""
+        legs = status["legs"]
+        if any(s.cancelled for s in legs):
+            return "Cancelled", "a train or tram on this trip is cancelled"
+        if any(s.skips_origin or s.skips_destination for s in legs):
+            return "Skips your stop", "a train or tram on this trip won't stop where you need"
+        for a, b, stay, nxt in zip(legs, legs[1:], journey.stays_on, journey.legs[1:]):
+            if stay:
+                continue
+            gap = (b.expected_departure - a.expected_arrival).total_seconds()
+            if gap < 60:
+                return ("Change likely missed",
+                        f"with the live delays there's {'under a minute' if gap >= 0 else 'no time'}"
+                        f" to change at {nxt.from_station}")
+        return "Doesn't work as timetabled", "doesn't work with the live times"
+
+    def _trip_result(self, o, d, journeys, when, deadline, notes, _earlier=True):
         soon = self.now() + LIVE_WINDOW
         if any(j.departs <= soon for j in journeys):
             trips, live_note = self._live_trips(when.date())
@@ -612,16 +630,32 @@ class Tools:
                     option["spare_before_deadline"] = minutes(
                         (deadline - j.arrives).total_seconds())
             if status is not None and not status["works"]:
-                option["warning"] = "doesn't work with the live times (cancelled, skipped " \
-                                    "stop or missed change)"
+                option["warning_label"], option["warning"] = self._why_not(status, j)
             options.append(option)
         result = {"from": o.name, "to": d.name, "leaving_after": hhmm(when),
                   "date": when.strftime("%A %d %B %Y"), "options": options}
         if deadline is not None:
             result["arrive_by"] = hhmm(deadline)
             in_time = [o for o in options if "meets_deadline" not in o]
-            if in_time:
-                result["latest_train_that_makes_it"] = in_time[-1]["departs"]
+            # With live times, a trip that won't work (a missed change, a cancellation)
+            # isn't one to recommend: the latest that makes it is the latest that works.
+            working = [o for o in in_time if "warning" not in o]
+            if in_time and not working and _earlier:
+                # Every train that makes it is flagged: look before them for one that works.
+                flagged = [j for j, opt in zip(journeys, options)
+                           if "meets_deadline" not in opt and "warning" in opt]
+                earlier, _ = self._before_deadline(
+                    o.station_id, d.station_id,
+                    min(j.arrives for j in flagged) - timedelta(minutes=1))
+                if earlier:
+                    more = self._trip_result(o, d, earlier, when, deadline, [], _earlier=False)
+                    seen = {x["departs"] for x in options}
+                    options[:0] = [x for x in more["options"] if x["departs"] not in seen]
+                    options.sort(key=lambda x: x["departs"])
+                    in_time = [x for x in options if "meets_deadline" not in x]
+                    working = [x for x in in_time if "warning" not in x]
+            if working or in_time:
+                result["latest_train_that_makes_it"] = (working or in_time)[-1]["departs"]
             else:
                 result["note_deadline"] = "no train or tram found that arrives in time"
         if notes:

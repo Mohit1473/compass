@@ -118,8 +118,11 @@ def cards(answer, colours):
         if not isinstance(result, dict) or "error" in result:
             continue
         if call.get("tool") == "plan_trip" and result.get("options"):
+            # Trips that won't work with the live times (a missed change, a cancellation)
+            # are left off the card, as long as one that works is there instead.
+            shown = [o for o in result["options"] if not o.get("warning")] or result["options"]
             options = []
-            for o in result["options"]:
+            for o in shown:
                 option = {k: o[k] for k in TRIP_FIELDS if k in o}
                 option["legs"] = []
                 for leg in o.get("legs", []):
@@ -182,7 +185,9 @@ def short_text(found, answer):
     lines = []
     for card in found:
         if card["kind"] == "trip":
-            first = card["options"][0]
+            # Lead with a trip that works with the live times, if there is one.
+            first = next((o for o in card["options"] if not o.get("warning")),
+                         card["options"][0])
             lead = next((o for o in card["options"] if o["departs"] == card.get("latest")),
                         first)
             modes = {leg.get("mode", "train") for leg in lead["legs"]}

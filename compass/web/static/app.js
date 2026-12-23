@@ -250,7 +250,8 @@
       box.appendChild(notes);
     }
     // Open the train the answer is about: the latest that makes a deadline, else the first.
-    const lead = card.options.findIndex((o) => card.latest && o.departs === card.latest);
+    let lead = card.options.findIndex((o) => card.latest && o.departs === card.latest);
+    if (lead < 0) lead = card.options.findIndex((o) => !o.warning);
     card.options.forEach((o, i) => {
       const d = el("details", "option");
       if (i === (lead >= 0 ? lead : 0)) d.open = true;
@@ -263,8 +264,7 @@
       if (o.spare_before_deadline) facts.push(`${o.spare_before_deadline} spare`);
       if (o.chance_of_arriving_by_deadline) facts.push(`${o.chance_of_arriving_by_deadline} chance of making it`);
       top.appendChild(el("span", "facts", facts.filter(Boolean).join(", ")));
-      if (o.warning) top.appendChild(el("span", "flag warning", "Doesn't run as timetabled"));
-      else if (card.latest && card.latest === o.departs) top.appendChild(el("span", "flag makes", "Latest that makes it"));
+      if (card.latest && card.latest === o.departs) top.appendChild(el("span", "flag makes", "Latest that makes it"));
       else if (o.meets_deadline) top.appendChild(el("span", "flag misses", "Arrives too late"));
       main.appendChild(top);
       main.appendChild(chain(o));
@@ -343,7 +343,8 @@
       timers.forEach(clearTimeout);
       waiting.remove();
       if (!res.ok) {
-        reply.appendChild(el("p", "problem", data.error || "Something went wrong. Please try again."));
+        reply.appendChild(el("p", "problem", data.error ||
+          "Compass didn't reply in time: it may have just restarted. Please ask again."));
         return;
       }
       session = data.session || session;

@@ -69,7 +69,9 @@ Rules you always follow:
    placeholder). Only say "stay on" or "same train" where a leg has stay_on. No
    markdown tables.
 7. With a deadline, latest_train_that_makes_it is the last train that still arrives
-   in time; trains listed before it also make it, earlier.
+   in time; trains listed before it also make it, earlier. Never recommend an option
+   with a warning (a likely missed change, a cancellation): if it's the obvious one,
+   say in a few words why it won't work and give the next that does.
 8. Only when asked what a trip costs, give the option's fare and say it's an estimate
    (fare_note says what it covers). With no fare, say the price isn't known here.
    Leave out tram stop numbers ("#8") when you name a stop."""

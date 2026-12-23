@@ -105,6 +105,31 @@ class TestTools(unittest.TestCase):
         self.assertEqual(by_time["08:00"]["legs"][0]["expected_arrival"], "08:23")
         self.assertEqual(by_time["08:30"]["legs"][0]["live"], "CANCELLED")
         self.assertIn("warning", by_time["08:30"])
+        self.assertEqual(by_time["08:30"]["warning_label"], "Cancelled")
+
+    def test_a_trip_that_wont_work_is_not_the_latest_that_makes_it(self):
+        # The 08:30 that makes 08:55 is cancelled: an earlier one that runs is the pick.
+        r = tools(FakeLive()).call("plan_trip", {"origin": "Alpha", "destination": "Central",
+                                                 "arrive_by": "08:55"})
+        flagged = {o["departs"] for o in r["options"] if "warning" in o}
+        self.assertIn("08:30", flagged)
+        latest = r["latest_train_that_makes_it"]
+        self.assertLess(latest, "08:30")
+        self.assertNotIn(latest, flagged)
+
+    def test_why_a_change_is_missed(self):
+        from types import SimpleNamespace as NS
+        from datetime import timedelta as td
+        at8 = NOW.replace(hour=8, minute=0)
+        legs = [NS(cancelled=False, skips_origin=False, skips_destination=False,
+                   expected_arrival=at8 + td(minutes=10), expected_departure=at8),
+                NS(cancelled=False, skips_origin=False, skips_destination=False,
+                   expected_arrival=at8 + td(minutes=30),
+                   expected_departure=at8 + td(minutes=10, seconds=30))]
+        journey = NS(stays_on=[False], legs=[NS(), NS(from_station="Southern Cross")])
+        label, why = Tools._why_not({"legs": legs}, journey)
+        self.assertEqual(label, "Change likely missed")
+        self.assertIn("under a minute to change at Southern Cross", why)
 
     def test_live_status_only_for_trains_leaving_soon(self):
         late_night = Tools(TT, FakeLive(), None, now=lambda: NOW.replace(hour=0, minute=17))

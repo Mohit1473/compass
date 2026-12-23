@@ -302,3 +302,18 @@ class TestLocation(unittest.TestCase):
         self.assertEqual(first.body["cards"][0]["station"], "Alpha")
         other = app.ask("w", {"question": "next trains near me"})
         self.assertFalse(other.body.get("cards"))              # a new visitor has none
+
+
+class TestHiddenWarnings(unittest.TestCase):
+    def test_trips_that_wont_work_are_left_off_the_card(self):
+        from types import SimpleNamespace as NS
+        ok = {"departs": "08:00", "arrives": "08:20", "legs": []}
+        bad = {"departs": "08:30", "arrives": "08:50", "legs": [], "warning": "cancelled",
+               "warning_label": "Cancelled"}
+        answer = NS(tool_calls=[{"tool": "plan_trip", "result": {
+            "from": "Alpha", "to": "Central", "options": [ok, bad]}}])
+        shown = cards(answer, {})[0]["options"]
+        self.assertEqual([o["departs"] for o in shown], ["08:00"])
+        # If every trip is affected, they stay (an empty card helps no one).
+        answer.tool_calls[0]["result"]["options"] = [bad]
+        self.assertEqual([o["departs"] for o in cards(answer, {})[0]["options"]], ["08:30"])
