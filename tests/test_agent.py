@@ -398,13 +398,15 @@ class TestAgent(unittest.TestCase):
         self.assertIn("Monday 21 December 2026", llm.sent[0]["system"])
 
     def test_invented_number_gets_one_retry(self):
-        llm = ScriptedLLM([TRIP], [text("Arrives 8:25.")], [text("Arrives 8:20.")])
+        llm = ScriptedLLM([TRIP], [text("The 8:00 arrives 8:25.")],
+                          [text("The 8:00 arrives 8:20.")])
         a = Agent(tools(), llm).ask("Alpha to Central?")
-        self.assertEqual((a.mode, a.text, a.model_calls), ("ai", "Arrives 8:20.", 3))
+        self.assertEqual((a.mode, a.text, a.model_calls), ("ai", "The 8:00 arrives 8:20.", 3))
         self.assertIn("08:25", llm.sent[2]["contents"][-1]["parts"][0]["text"])
 
     def test_invented_twice_shows_the_data_instead(self):
-        llm = ScriptedLLM([TRIP], [text("Arrives 8:25.")], [text("Arrives 8:26.")])
+        llm = ScriptedLLM([TRIP], [text("The 8:00 arrives 8:25.")],
+                          [text("The 8:00 arrives 8:26.")])
         a = Agent(tools(), llm).ask("Alpha to Central?")
         self.assertEqual(a.mode, "data")
         self.assertEqual(a.unsupported, ["08:26"])
@@ -435,6 +437,25 @@ class TestAgent(unittest.TestCase):
         a = Agent(tools(), llm).ask("Alpha to Central?")
         self.assertEqual((a.mode, a.text), ("ai", "The 8:00, arriving 8:20."))
         self.assertIn("stay on", llm.sent[2]["contents"][-1]["parts"][0]["text"])
+
+    def test_a_deadline_answer_must_name_the_latest_train(self):
+        llm = ScriptedLLM([TRIP], [text("There are a few good trains.")],
+                          [text("The latest that makes it is the 8:00, arriving 8:20.")])
+        a = Agent(tools(), llm).ask("Alpha to Central, need to arrive by 8:21")
+        latest = a.tool_calls[0]["result"]["latest_train_that_makes_it"]
+        sent = llm.sent[2]["contents"][-1]["parts"][0]["text"]
+        self.assertIn("latest train that still arrives in time", sent)
+        self.assertIn(latest, sent)
+        self.assertEqual((a.mode, a.model_calls), ("ai", 3))
+
+    def test_missing_latest_check(self):
+        from compass.agent.guard import missing_latest
+        r = [{"latest_train_that_makes_it": "07:02"}]
+        self.assertEqual(missing_latest("Leave at 7:02 am.", r), [])
+        self.assertEqual(missing_latest("Leave at 07:02.", r), [])
+        self.assertTrue(missing_latest("Take the 06:32, or 17:02.", r))
+        self.assertEqual(missing_latest("Anything", [{"options": []}]), [])
+        self.assertEqual(missing_latest("2:15 pm", [{"latest_train_that_makes_it": "14:15"}]), [])
 
     def test_a_time_without_deadline_words_is_when_you_leave(self):
         wrong = call("plan_trip", origin="Alpha", destination="Central", arrive_by="07:58")

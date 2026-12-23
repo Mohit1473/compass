@@ -171,3 +171,19 @@ def claims(reply, tool_results):
                        "from Compass's data; leave them out")
             break
     return bad
+
+
+def missing_latest(reply, results):
+    """A deadline answer has to name the latest train that still makes it: that's the
+    question ("by 7:45"). `results` are this turn's tool results only, so an earlier
+    deadline doesn't follow the user into a new question."""
+    latest = next((r["latest_train_that_makes_it"] for r in reversed(results)
+                   if isinstance(r, dict) and r.get("latest_train_that_makes_it")), None)
+    if not latest or not re.fullmatch(r"\d{2}:\d{2}", latest):
+        return []
+    hour, minute = int(latest[:2]), latest[3:]
+    forms = {latest, f"{hour}:{minute}", f"{hour % 12 or 12}:{minute}"}
+    if any(re.search(rf"(?<!\d){re.escape(f)}(?!\d)", reply or "") for f in forms):
+        return []
+    return [f"it doesn't give the latest train that still arrives in time ({latest}): "
+            "lead with that one, with when it leaves and arrives"]

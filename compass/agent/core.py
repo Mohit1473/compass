@@ -139,7 +139,8 @@ class Agent:
             # Some models put narrow or no-break spaces in "8:01 am" and station names.
             text = text.replace("\u202f", " ").replace("\u00a0", " ")
             known = [r["result"] for r in results] + self.facts
-            bad = guard.unsupported(text, known, question) + guard.claims(text, known)
+            bad = (guard.unsupported(text, known, question) + guard.claims(text, known)
+                   + guard.missing_latest(text, [r["result"] for r in results]))
             if bad and not retried and calls < MAX_MODEL_CALLS:
                 retried = True
                 turn.append({"role": "user", "parts": [{"text": (
