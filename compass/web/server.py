@@ -15,6 +15,7 @@ FILES = {
     "/app.js": ("app.js", "text/javascript; charset=utf-8", "no-cache"),
     "/style.css": ("style.css", "text/css; charset=utf-8", "no-cache"),
     "/favicon.svg": ("favicon.svg", "image/svg+xml", "public, max-age=604800"),
+    "/streets.svg": ("streets.svg", "image/svg+xml", "public, max-age=604800"),
 }
 for _name in ("atkinson-hyperlegible-next-latin-400-normal.woff2",
               "atkinson-hyperlegible-next-latin-600-normal.woff2",

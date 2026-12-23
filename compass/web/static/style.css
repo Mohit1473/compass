@@ -31,6 +31,12 @@ body {
   font: 400 1.0625rem/1.55 var(--sans);
   -webkit-font-smoothing: antialiased;
 }
+/* A faint map of the city's street grid, tilted as Melbourne's is: main streets and
+   the laneways between them. Fixed, so it stays put while the answers scroll. */
+body::before { content: ""; position: fixed; inset: -50%; z-index: -1;
+  background: url("/streets.svg") 0 0 / 200px 110px; transform: rotate(-20deg);
+  pointer-events: none; }
+@media print { body::before { display: none; } }
 :focus-visible { outline: 3px solid var(--bluestone); outline-offset: 2px;
   box-shadow: 0 0 0 6px var(--tactile); }
 
