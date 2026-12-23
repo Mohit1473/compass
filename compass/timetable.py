@@ -82,6 +82,8 @@ ALIASES = {
     "jolimont mcg": "Jolimont", "mcg": "Jolimont",
     "melbourne uni": "Melbourne University/Swanston St", "unimelb": "Melbourne University/Swanston St",
     "uni of melbourne": "Melbourne University/Swanston St",
+    "melb uni": "Melbourne University/Swanston St", "mlb uni": "Melbourne University/Swanston St",
+    "mlb central": "Melbourne Central", "sx": "Southern Cross", "fss": "Flinders Street",
 }
 
 
@@ -471,6 +473,14 @@ class Journey:
         return self.legs[0].service_date
 
 
+def _sounds(text):
+    """How a name sounds, roughly: vowels after the first letter dropped, double letters
+    single, 'ck' as 'k', 'ph' as 'f'. "glenfery" and "Glenferrie" both give "glnfr", so a
+    spelling from the sound finds the station."""
+    s = _normalise(text).replace(" ", "").replace("ck", "k").replace("ph", "f")
+    return re.sub(r"(.)\1+", r"\1", s[:1] + re.sub(r"[aeiouy]", "", s[1:]))
+
+
 def _normalise(text):
     text = text.lower().strip()
     text = re.sub(r"[^a-z0-9 ]", " ", text)
@@ -577,12 +587,13 @@ class Timetable:
             return []
         query = _normalise(ALIASES.get(query, query))
         words = _words(query)
+        sound = _sounds(query)
         scored = []
         for norm, station in self._by_norm.items():
             tram = station.mode == "tram"
             if norm == query:
                 score = 1.0
-            elif tram and norm.startswith(query):
+            elif tram and norm.startswith(query) and norm[len(query):len(query) + 1] in ("", " "):
                 # Streets in the order PTV names the stop ("Glenferrie Rd/Wattletree Rd"
                 # for "Glenferrie Rd/Wattletree Rd #45"): the stop meant.
                 score = 0.95 if len(words) >= 2 else 0.72
@@ -597,7 +608,12 @@ class Timetable:
                 # "Collins St/Swanston St #11").
                 score = 0.86
             else:
-                score = difflib.SequenceMatcher(None, query, norm).ratio() * 0.85
+                ratio = difflib.SequenceMatcher(None, query, norm).ratio()
+                score = ratio * 0.85
+                if len(query) >= 4 and sound and _sounds(norm) == sound:
+                    # Spelt the way it sounds ("glenfery"): a good match, the closer
+                    # spelling first when two names sound alike ("larra": Lara, Lalor).
+                    score = max(score, 0.75 + 0.1 * ratio)
             scored.append((score, station))
         scored.sort(key=lambda x: (-x[0], x[1].name))
         return [(s, round(score, 3)) for score, s in scored[:limit] if score >= self.MIN_MATCH]

@@ -98,6 +98,9 @@ body {
 .card-head .when { margin: .1rem 0 0; font-size: .9375rem; color: var(--slate); }
 .notes { margin: .25rem 1rem .5rem; padding: 0; list-style: none; font-size: .875rem;
   color: var(--slate); }
+.didyoumean { color: var(--bluestone); border-left: 4px solid var(--tactile);
+  padding: .15rem 0 .15rem .6rem; margin: .2rem 0; }
+.didyoumean strong { font-weight: 700; }
 .status { margin: .25rem 1rem .6rem; text-align: center; font-size: .8125rem;
   color: var(--slate); }
 .fare { font-weight: 700; font-size: .9375rem; padding-top: .15rem; white-space: nowrap;

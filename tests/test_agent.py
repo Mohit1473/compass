@@ -759,3 +759,24 @@ class Signatures(unittest.TestCase):
         self.assertEqual(client.generate("s", history, []), [{"text": "ok", "_by": "gemini-a"}])
         self.assertEqual(sent[-1]["contents"][1]["parts"][0]["thoughtSignature"],
                          "skip_thought_signature_validator")
+
+
+class SpellingNotes(unittest.TestCase):
+    def test_a_spelling_fix_is_confirmed(self):
+        r = tools().call("next_departures", {"station": "Alpah"})
+        self.assertNotIn("error", r)
+        self.assertTrue(r["station_notes"][0].startswith("looking for Alpha?"))
+        self.assertIn('"Alpah" was read as Alpha', r["station_notes"][0])
+
+    def test_exact_names_get_no_question(self):
+        r = tools().call("next_departures", {"station": "Alpha"})
+        self.assertFalse(any(n.startswith("looking for") for n in r.get("station_notes", [])))
+
+    def test_two_fixes_become_one_question(self):
+        merged = Tools._merge_spelling([
+            'looking for Alpha? "alpah" was read as Alpha; if you meant somewhere else, just say where',
+            'looking for Central? "centrl" was read as Central; if you meant somewhere else, just say where',
+            "another note"])
+        self.assertTrue(merged[0].startswith('looking for Alpha and Central? "alpah" and '
+                                             '"centrl" were read that way'))
+        self.assertEqual(merged[1], "another note")

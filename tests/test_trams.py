@@ -242,3 +242,11 @@ class Streets(unittest.TestCase):
 
     def test_a_station_name_is_not_a_street(self):
         self.assertIsNone(Tools(TT)._street("Central"))
+
+
+class Spelling(unittest.TestCase):
+    def test_sounds_alike(self):
+        from compass.timetable import _sounds
+        self.assertEqual(_sounds("glenfery"), _sounds("Glenferrie"))
+        self.assertEqual(_sounds("Rockbank"), _sounds("rokbank"))
+        self.assertNotEqual(_sounds("Glenroy"), _sounds("Glenferrie"))

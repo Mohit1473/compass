@@ -18,7 +18,7 @@ from ..live import LiveError
 from ..odds import pct, train_key
 from ..fares import estimate
 from ..status import journey_status, link_live
-from ..timetable import WALK_MAX_METRES, metres_between, street_key
+from ..timetable import WALK_MAX_METRES, _normalise, metres_between, street_key
 
 MAX_ARG = 80                      # longest station or line name accepted from the model
 MAX_RESULTS = 5
@@ -312,6 +312,11 @@ class Tools:
         if close and score < 1.0:
             raise ToolError(f"'{text}' could be {best.name} or {' or '.join(close)}; ask the "
                             "user which one.")
+        if notes is not None and score < 0.86 and _normalise(text) not in _normalise(best.name):
+            # A spelling fix ("rokbak" -> Rockbank): say so, so a wrong guess is easy to
+            # spot and correct.
+            notes.append(f"looking for {best.name}? \"{text}\" was read as {best.name}; if "
+                         "you meant somewhere else, just say where")
         return best
 
     def _street(self, text):
@@ -578,6 +583,18 @@ class Tools:
                         f" to change at {nxt.from_station}")
         return "Doesn't work as timetabled", "doesn't work with the live times"
 
+    @staticmethod
+    def _merge_spelling(notes):
+        """Two spelling fixes in one trip read better as one question."""
+        fixes = [n for n in notes if n.startswith("looking for ")]
+        if len(fixes) < 2:
+            return notes
+        names = [n[len("looking for "):n.index("?")] for n in fixes]
+        typed = [n[n.index('"'):n.index('" was') + 1] for n in fixes]
+        merged = (f"looking for {' and '.join(names)}? {' and '.join(typed)} were read that "
+                  "way; if you meant somewhere else, just say where")
+        return [merged] + [n for n in notes if n not in fixes]
+
     def _trip_result(self, o, d, journeys, when, deadline, notes, _earlier=True):
         soon = self.now() + LIVE_WINDOW
         if any(j.departs <= soon for j in journeys):
@@ -670,7 +687,7 @@ class Tools:
             else:
                 result["note_deadline"] = "no train or tram found that arrives in time"
         if notes:
-            result["station_notes"] = notes
+            result["station_notes"] = self._merge_spelling(notes)
         if not options:
             result["note"] = "no trains or trams found in the next two hours"
         if live_note:

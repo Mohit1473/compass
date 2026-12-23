@@ -246,7 +246,14 @@
     box.appendChild(head);
     if (card.notes && card.notes.length) {
       const notes = el("ul", "notes");
-      card.notes.forEach((n) => notes.appendChild(el("li", null, capital(tidy(n)))));
+      card.notes.forEach((n) => {
+        // "Looking for Rockbank?": a spelling fix, asked so a wrong guess is easy to correct.
+        const ask = /^looking for (.+?)\?\s*(.*)$/i.exec(tidy(n));
+        if (!ask) { notes.appendChild(el("li", null, capital(tidy(n)))); return; }
+        const li = el("li", "didyoumean");
+        li.appendChild(el("strong", null, `Looking for ${ask[1]}?`));
+        notes.appendChild(li);
+      });
       box.appendChild(notes);
     }
     // Open the train the answer is about: the latest that makes a deadline, else the first.
@@ -289,7 +296,13 @@
     head.appendChild(el("h2", null, `Next ${kind} from ${tidy(card.station)}`));
     head.appendChild(infoButton(box, new Set(card.departures.map((d) => (d.colour || "").toUpperCase()))));
     box.appendChild(head);
-    (card.notes || []).forEach((n) => box.appendChild(el("p", "notes", capital(tidy(n)))));
+    (card.notes || []).forEach((n) => {
+      const ask = /^looking for (.+?)\?\s*(.*)$/i.exec(tidy(n));
+      if (!ask) { box.appendChild(el("p", "notes", capital(tidy(n)))); return; }
+      const p = el("p", "notes didyoumean");
+      p.appendChild(el("strong", null, `Looking for ${ask[1]}?`));
+      box.appendChild(p);
+    });
     const ul = el("ul", "board");
     card.departures.forEach((d) => {
       const li = el("li");

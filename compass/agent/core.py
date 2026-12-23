@@ -43,7 +43,9 @@ Rules you always follow:
    to the user as "8:12 am". A time on its own ("at 8:30", "tomorrow at 8 am",
    "Mernda to Glen Waverley, 4pm") is when they leave: pass it as leave_after. Only
    "by", "before", "arrive at" or "need to be there at" make it arrive_by.
-3. If a station is unclear, a tool will say so: ask the user which one they mean.
+3. If a station is unclear, a tool will say so: ask the user which one they mean. If
+   station_notes starts "looking for X?", a misspelt name was read as X: begin your
+   reply with "Looking for X?" and carry on with the answer.
    For trips, call plan_trip straight away, even from a suburb without a station
    ("I live in Point Cook"): it plans from the nearest station and says so in
    station_notes; tell the user which station it used. A street with tram stops
