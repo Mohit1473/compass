@@ -76,18 +76,54 @@ body {
 /* -- journey card: a strip map of the trip */
 .card { margin: 1rem 0 0; background: var(--paper); border: 1px solid var(--rule);
   border-radius: 4px; }
-.card-head { padding: .75rem 1rem .25rem; }
+.card-head { padding: .75rem 3rem .25rem 1rem; position: relative; }
+.info { position: absolute; top: .65rem; right: .75rem; width: 1.75rem; height: 1.75rem;
+  border-radius: 50%; border: 2px solid var(--bluestone); background: var(--paper);
+  color: var(--bluestone); font: 700 .9375rem/1 var(--sans); font-style: italic;
+  cursor: pointer; padding: 0; }
+.info[aria-expanded="true"] { background: var(--bluestone); color: var(--paper); }
+.key { margin: .25rem 1rem .75rem; padding: .6rem .75rem; border: 1px solid var(--rule);
+  border-radius: 4px; background: var(--concrete); font-size: .9375rem; }
+.key h3 { margin: 0 0 .35rem; font-size: .9375rem; }
+.key ul { list-style: none; margin: 0; padding: 0; display: grid; gap: .3rem; }
+.key li { display: grid; grid-template-columns: 1.1rem 6.5rem 1fr; gap: .5rem;
+  align-items: baseline; }
+.key li.here .name { text-decoration: underline; text-decoration-thickness: 2px;
+  text-underline-offset: 3px; }
+.key .swatch { width: 1.1rem; height: .8rem; border-radius: 2px; background: var(--line);
+  border: 1px solid rgba(35, 41, 47, .35); align-self: start; margin-top: .3rem; }
+.key .name { font-weight: 600; }
+.key .lines { color: var(--bluestone); }
 .card-head h2 { margin: 0; font-size: 1.0625rem; font-weight: 600; }
 .card-head .when { margin: .1rem 0 0; font-size: .9375rem; color: var(--slate); }
 .notes { margin: .25rem 1rem .5rem; padding: 0; list-style: none; font-size: .875rem;
   color: var(--slate); }
+.status { margin: .25rem 1rem .6rem; text-align: center; font-size: .8125rem;
+  color: var(--slate); }
+.fare { font-weight: 700; font-size: .9375rem; padding-top: .15rem; white-space: nowrap;
+  text-align: right; }
+.key h3 + p, .fare-note { margin: 0; color: var(--bluestone); }
+.key h3:not(:first-child) { margin-top: .6rem; }
 
 .option { border-top: 1px solid var(--rule); }
 .option > summary { list-style: none; cursor: pointer; padding: .7rem 1rem;
-  display: flex; flex-wrap: wrap; align-items: baseline; gap: .25rem 1rem; }
+  display: grid; grid-template-columns: 4.25rem 1fr auto; gap: 0 .75rem; align-items: start; }
+.dur { font: 700 1.0625rem/1.25 var(--sans); padding-top: .1rem; white-space: nowrap; }
+.sum { display: flex; flex-direction: column; gap: .3rem; min-width: 0; }
+.top { display: flex; flex-wrap: wrap; align-items: baseline; gap: .15rem .75rem; }
+.chain { display: flex; flex-wrap: wrap; align-items: center; gap: .3rem; }
+.chip { font: 600 .8125rem/1.2 var(--sans); padding: .15rem .45rem; border-radius: 3px;
+  background: var(--line, var(--slate)); color: var(--paper); white-space: nowrap; }
+.walkchip { display: inline-flex; align-items: center; gap: .1rem; font-size: .8125rem;
+  font-weight: 600; color: var(--slate); }
+.walker { width: 1rem; height: 1rem; fill: none; stroke: currentColor; stroke-width: 2;
+  stroke-linecap: round; stroke-linejoin: round; }
+.walker circle { fill: currentColor; stroke: none; }
+.sep { color: var(--slate); font-weight: 600; }
+.from { font-size: .875rem; color: var(--slate); }
 .option > summary::-webkit-details-marker { display: none; }
 .option > summary:hover .times { text-decoration: underline; text-underline-offset: 3px; }
-.times { font: 600 1.25rem/1.2 var(--mono); font-variant-numeric: tabular-nums; }
+.times { font: 600 1.125rem/1.2 var(--mono); font-variant-numeric: tabular-nums; }
 .facts { color: var(--slate); font-size: .9375rem; }
 .flag { font-size: .875rem; font-weight: 600; padding: .05rem .45rem; border-radius: 2px; }
 .flag.makes { background: var(--tactile); color: var(--bluestone); }
@@ -142,6 +178,9 @@ body {
   .masthead { padding-top: 1.5rem; }
   .masthead h1 { font-size: 2.25rem; }
   .stop { grid-template-columns: 3.2rem 1.1rem 1fr; column-gap: .45rem; }
+  .option > summary { grid-template-columns: max-content 1fr auto; gap: 0 .6rem; }
+  .dur { font-size: 1rem; }
+  .key li { grid-template-columns: 1.1rem 5.5rem 1fr; }
 }
 @media (prefers-reduced-motion: no-preference) {
   .turn.new { animation: arrive .25s ease-out; }

@@ -16,6 +16,7 @@ from datetime import date, datetime, time, timedelta
 from ..config import TZ
 from ..live import LiveError
 from ..odds import pct, train_key
+from ..fares import estimate
 from ..status import journey_status, link_live
 from ..timetable import WALK_MAX_METRES, metres_between, street_key
 
@@ -459,8 +460,8 @@ class Tools:
         else:
             trips, live_note = {}, None
         if live_note is None and journeys and not any(j.departs <= soon for j in journeys):
-            live_note = "these services are more than 90 minutes away, so times are from " \
-                        "the timetable (live data covers services running now)"
+            live_note = "times are from the timetable: live updates start 90 minutes " \
+                        "before departure"
         options = []
         for j in journeys:
             status = journey_status(j, trips, self.tt) if trips and j.departs <= soon else None
@@ -504,6 +505,9 @@ class Tools:
             if j.walk_after:
                 option["walk_last"] = (f"walk about {minutes(j.walk_after[2])} from "
                                        f"{j.legs[-1].to_station} to {d.name}")
+            fare = estimate(j.departs.date(), j.legs, self.tt.station)
+            if fare:
+                option["fare"], option["fare_note"] = fare
             option.update(self._history(j.legs[-1], deadline))
             if deadline is not None:
                 if j.arrives > deadline:

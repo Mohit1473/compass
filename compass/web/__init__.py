@@ -95,7 +95,7 @@ class Sessions:
 # -- what the page shows besides the text: journey and departure cards
 TRIP_FIELDS = ("departs", "arrives", "duration", "changes", "spare_before_deadline",
                "meets_deadline", "chance_of_arriving_by_deadline", "history", "warning",
-               "walk_first", "walk_last")
+               "walk_first", "walk_last", "fare", "fare_note")
 LEG_FIELDS = ("line", "mode", "towards", "from", "departs", "to", "arrives", "platform",
               "change_here", "stay_on", "live", "expected_arrival", "replacement_bus")
 DEPARTURE_FIELDS = ("departs", "line", "towards", "platform", "live")
@@ -132,8 +132,8 @@ def cards(answer, colours):
                         "date": result.get("date"), "arrive_by": result.get("arrive_by"),
                         "latest": result.get("latest_train_that_makes_it"),
                         "notes": [n for n in (result.get("station_notes") or [])
-                                  + [result.get(k) for k in ("note_time", "live_note")]
-                                  if n],
+                                  + [result.get("note_time")] if n],
+                        "status": result.get("live_note"),
                         "options": options})
         elif call.get("tool") == "next_departures" and result.get("departures"):
             deps = []
@@ -144,7 +144,8 @@ def cards(answer, colours):
                 item["colour"] = colours.get(_line_name(d.get("line")), "")
                 deps.append(item)
             out.append({"kind": "departures", "station": result.get("station"),
-                        "notes": [result["live_note"]] if result.get("live_note") else [],
+                        "notes": list(result.get("station_notes") or []),
+                        "status": result.get("live_note"),
                         "departures": deps})
     return out[-3:]
 
@@ -196,10 +197,11 @@ class Reply:
 class App:
     """The web app without HTTP, so it can be tested directly."""
 
-    def __init__(self, tools, llm, colours=None, notes=(), clock=time.monotonic):
+    def __init__(self, tools, llm, colours=None, notes=(), clock=time.monotonic, key=None):
         from ..agent.core import Agent
         self.tools, self.llm, self.notes = tools, llm, list(notes)
         self.colours = colours or {}
+        self.key = key or []
         self.sessions = Sessions(lambda: Agent(tools, llm), clock=clock)
         self.visitors = Limiter(PER_VISITOR, PER_VISITOR_WINDOW, clock=clock)
         self.ai = Limiter(AI_PER_MINUTE, 60, clock=clock)
@@ -212,6 +214,10 @@ class App:
                            "live": self.tools.live is not None,
                            "odds": self.tools.odds is not None,
                            "conversations": len(self.sessions)})
+
+    def lines(self):
+        """The colour key: which colour is which line, in words."""
+        return Reply(200, {"groups": self.key})
 
     def ask(self, visitor, payload):
         if not isinstance(payload, dict):
@@ -254,11 +260,60 @@ def line_colours(timetable):
     """{line name: '#RRGGBB'}: the timetable's route colours for trains, PTV's tram
     green for every tram route."""
     out = {}
-    for row in timetable.db.execute("SELECT line, colour, network FROM routes"):
+    # Replacement buses share one colour (orange) across every line: never let it win.
+    for row in timetable.db.execute("SELECT line, colour, network FROM routes "
+                                    "ORDER BY replacement, network, line"):
         if row["network"] == "Tram":
             out.setdefault(row["line"], TRAM_GREEN)
             continue
         colour = (row["colour"] or "").strip().lstrip("#")
         if re.fullmatch(r"[0-9A-Fa-f]{6}", colour):
             out.setdefault(row["line"], "#" + colour.upper())
+    return out
+
+
+def colour_name(hex_colour):
+    """'#152C6B' -> 'dark blue': a plain name for a line colour, so the key can say it
+    in words (colour alone doesn't work for everyone)."""
+    h = hex_colour.lstrip("#")
+    r, g, b = (int(h[i:i + 2], 16) / 255 for i in (0, 2, 4))
+    hi, lo = max(r, g, b), min(r, g, b)
+    light = (hi + lo) / 2
+    if hi - lo < 0.12:
+        return "grey" if 0.2 < light < 0.85 else ("black" if light <= 0.2 else "white")
+    if hi == r:
+        hue = (60 * ((g - b) / (hi - lo))) % 360
+    elif hi == g:
+        hue = 60 * ((b - r) / (hi - lo)) + 120
+    else:
+        hue = 60 * ((r - g) / (hi - lo)) + 240
+    for limit, name in ((15, "red"), (40, "orange"), (70, "yellow"), (165, "green"),
+                        (190, "teal"), (255, "blue"), (300, "purple"), (345, "pink"),
+                        (360, "red")):
+        if hue < limit:
+            break
+    if name in ("blue", "green"):
+        return f"dark {name}" if light < 0.33 else f"light {name}" if light > 0.5 else name
+    return name
+
+
+def line_key(timetable):
+    """What each line colour means, for the page's key: trains grouped by colour, then
+    V/Line, then trams. From the timetable, so it matches what the cards show."""
+    groups = {}
+    for row in timetable.db.execute("SELECT DISTINCT line, colour, network FROM routes "
+                                    "WHERE replacement = 0 AND network != 'Tram' "
+                                    "ORDER BY line"):
+        colour = (row["colour"] or "").strip().lstrip("#").upper()
+        if not re.fullmatch(r"[0-9A-F]{6}", colour):
+            continue
+        group = groups.setdefault((row["network"], colour),
+                                  {"network": row["network"], "colour": "#" + colour,
+                                   "name": colour_name(colour), "lines": []})
+        group["lines"].append(row["line"])
+    out = sorted(groups.values(), key=lambda g: (g["network"] != "Metro", -len(g["lines"]),
+                                                  g["lines"][0]))
+    if timetable.db.execute("SELECT 1 FROM routes WHERE network = 'Tram' LIMIT 1").fetchone():
+        out.append({"network": "Tram", "colour": TRAM_GREEN, "name": colour_name(TRAM_GREEN),
+                    "lines": ["every tram route"]})
     return out

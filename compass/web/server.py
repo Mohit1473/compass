@@ -68,8 +68,8 @@ def make_handler(app, trust_proxy=False, frame_ancestors="'self'", quiet=False):
 
         def do_GET(self):
             path = self.path.split("?", 1)[0]
-            if path == "/api/health":
-                reply = app.health()
+            if path in ("/api/health", "/api/lines"):
+                reply = app.health() if path == "/api/health" else app.lines()
                 return self._json(reply.status, reply.body)
             entry = FILES.get(path)
             if entry is None:

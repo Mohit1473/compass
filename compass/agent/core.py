@@ -65,7 +65,10 @@ Rules you always follow:
    and mention any walk_first or walk_last. Only say "stay on" or
    "same train" where a leg has stay_on. No markdown tables.
 7. With a deadline, latest_train_that_makes_it is the last train that still arrives
-   in time; trains listed before it also make it, earlier."""
+   in time; trains listed before it also make it, earlier.
+8. Only when asked what a trip costs, give the option's fare and say it's an estimate
+   (fare_note says what it covers). With no fare, say the price isn't known here.
+   Leave out tram stop numbers ("#8") when you name a stop."""
 
 
 # What a visitor sees when the AI is out for a while and the rules can't answer either.

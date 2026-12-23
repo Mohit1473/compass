@@ -238,3 +238,40 @@ class TestHTTP(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestColourKey(unittest.TestCase):
+    """The "i" key: every line colour said in words, from the timetable."""
+
+    def test_colour_names(self):
+        from compass.web import colour_name
+        self.assertEqual(colour_name("#152C6B"), "dark blue")
+        self.assertEqual(colour_name("34ACE1"), "light blue")
+        self.assertEqual(colour_name("#FFBE00"), "yellow")
+        self.assertEqual(colour_name("#028430"), "dark green")
+        self.assertEqual(colour_name("#BE1014"), "red")
+        self.assertEqual(colour_name("#F178AF"), "pink")
+        self.assertEqual(colour_name("#8F1A95"), "purple")
+        self.assertEqual(colour_name("#95979A"), "grey")
+        self.assertEqual(colour_name("#78BE20"), "green")
+
+    def test_key_groups_lines_by_colour_without_replacement_buses(self):
+        from compass.web import line_key
+        groups = line_key(TT)
+        self.assertTrue(groups)
+        for g in groups:
+            self.assertRegex(g["colour"], r"^#[0-9A-F]{6}$")
+            self.assertTrue(g["name"] and g["lines"])
+        lines = [line for g in groups for line in g["lines"]]
+        self.assertEqual(len(lines), len(set(lines)))          # each line in one group
+        colours = line_colours(TT)
+        for g in groups:
+            for line in g["lines"]:
+                self.assertEqual(colours[line], g["colour"])    # same as the cards show
+
+    def test_lines_endpoint(self):
+        from compass.web import line_key
+        app = App(Tools(TT, now=lambda: NOW), None, line_colours(TT), key=line_key(TT))
+        reply = app.lines()
+        self.assertEqual(reply.status, 200)
+        self.assertEqual(reply.body["groups"], line_key(TT))

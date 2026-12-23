@@ -27,7 +27,7 @@ answers it.
 | You ask | Compass uses | You get |
 |---|---|---|
 | "I live in Deer Park. How do I get to Richmond by 9?" | ABS suburbs, the timetable | Your nearest station and the latest train that makes it |
-| "Box Hill to Melbourne University at 8am" | The timetable and walking links | Train to Melbourne Central, a 3-minute walk, then tram 67 |
+| "Box Hill to Melbourne University at 8am" | The timetable and walking links | Train to Melbourne Central, a 3-minute walk, then a Swanston St tram |
 | "Next trams from Melbourne University" | The timetable and live feed | Departures by route, with live delays |
 | "Is the Frankston line running normally?" | The live feed and alerts | Trains running, delays and cancellations |
 | "Glenferrie to Flinders Street by 9: will I make it?" | Compass's own delay history | The chance of arriving on time, and how many trips it's based on |
@@ -46,8 +46,11 @@ answers it.
 4. **Guards check the reply.** Every number must appear in that turn's tool results,
    and claims such as "stay on the same train" must be backed by the data. A reply that
    fails gets one retry; if it fails again, Compass writes the answer from the data itself.
-5. **You get the answer and a journey card**, drawn as a strip map in each line's own
-   colours, with changes, platforms and the latest train that makes your deadline.
+5. **You get the answer and a journey card**: each option at a glance (*Belgrave ›
+   walk 3 › Tram 5*) with an estimated myki fare, then a strip map in each line's own
+   colours, with changes, platforms and the latest train that makes your deadline. Every line is named in
+   words as well as colour, and an "i" button lists what each colour means, so the
+   card works for colour-blind riders too.
 
 ```mermaid
 flowchart LR
@@ -80,7 +83,7 @@ flowchart LR
   pair of stops across the road becomes one place, and stops within 250 m of a station
   or each other are linked by a walk (straight line × 1.3, at walking pace, plus a
   minute). A change can include that walk: *train to Melbourne Central, walk 3 minutes
-  to the Swanston St stop, tram 67 to Melbourne University*. A street works as a
+  to the Swanston St stop, then a tram to Melbourne University*. A street works as a
   place too: "Deer Park to Collins Street by 9" uses the Collins St stop nearest where
   the train gets in (Southern Cross), and says how to pick another corner.
 - **Trams on a free server.** The tram feed is several times the size of the trains:
@@ -112,7 +115,7 @@ flowchart LR
 
 ## See it in action
 
-![A train and tram trip: Belgrave line to Melbourne Central, a 3-minute walk, then tram 67 to Melbourne University](docs/screenshots/web-tram.png)
+![A train and tram trip: Belgrave line to Melbourne Central, a 3-minute walk, then tram 5 to Melbourne University](docs/screenshots/web-tram.png)
 
 | On a phone | Tram departures, in tram green |
 |---|---|
@@ -153,6 +156,10 @@ prompt injection, and never revealing a key.
 
 ## Limitations
 
+- **Fares are estimates.** A full-fare myki 2-hour fare (or "up to" the daily cap for
+  regional trips, and free inside the Free Tram Zone), from published fares kept by
+  date in `compass/fares.py`. Dates with no published fares show no price, and
+  concessions, Early Bird and the zone's exact edges aren't worked out.
 - **No buses yet.** Trains and trams are covered; buses (tens of thousands of stops)
   would need a heavier trip search than a free server can run, so Compass says so
   instead of guessing.

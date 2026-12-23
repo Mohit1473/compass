@@ -5,7 +5,7 @@ import sys
 
 from ..agent.__main__ import build_parts
 from ..config import load_env, timetable_path
-from . import App, line_colours
+from . import App, line_colours, line_key
 from .server import serve
 
 
@@ -21,7 +21,7 @@ def main(argv=None):
         print("No timetable yet. Build it first: python -m compass.build D:\\gtfs")
         return 1
     tools, llm, notes = build_parts(use_ai=not args.no_ai)
-    app = App(tools, llm, line_colours(tools.tt), notes)
+    app = App(tools, llm, line_colours(tools.tt), notes, key=line_key(tools.tt))
     httpd = serve(app, args.host, args.port)
     for note in notes:
         print(f"Note: {note}")

@@ -19,6 +19,10 @@
 
   function capital(s) { return s ? s.charAt(0).toUpperCase() + s.slice(1) : s; }
 
+  // Tram stop numbers ("Swanston St #8") help the timetable tell stops apart, but read
+  // as clutter on the page: leave them out of everything shown.
+  function tidy(s) { return typeof s === "string" ? s.replace(/ #[A-Za-z]?\d+[A-Za-z]?\b/g, "") : s; }
+
   // A little Markdown, safely: paragraphs, "- " lists and **bold**.
   function inline(parent, text) {
     text.split(/(\*\*[^*]+\*\*)/g).forEach((part) => {
@@ -36,10 +40,10 @@
       const item = line.match(/^[-*•]\s+(.*)$/);
       if (item) {
         if (!list) { list = el("ul"); wrap.appendChild(list); }
-        const li = el("li"); inline(li, item[1]); list.appendChild(li);
+        const li = el("li"); inline(li, tidy(item[1])); list.appendChild(li);
       } else {
         list = null;
-        const p = el("p"); inline(p, line); wrap.appendChild(p);
+        const p = el("p"); inline(p, tidy(line)); wrap.appendChild(p);
       }
     });
     return wrap;
@@ -49,10 +53,126 @@
     const name = (leg.line || "").replace(/ \(V\/Line\)$/, "");
     const tram = leg.mode === "tram" || /^Route /.test(name);
     let s = tram ? `${name} tram` : `${name} line${leg.vline ? " (V/Line)" : ""}`;
-    if (leg.towards) s += ` towards ${leg.towards}`;
+    if (leg.towards) s += ` towards ${tidy(leg.towards)}`;
     if (leg.platform) s += `, platform ${leg.platform}`;
     if (leg.replacement_bus) s += " (replacement bus)";
     return s;
+  }
+
+  // Text on a line colour: whichever of white or ink reads better on it.
+  function inkOn(hex) {
+    const m = /^#?([0-9a-f]{6})$/i.exec(hex || "");
+    if (!m) return "";
+    const lum = (h) => [0, 2, 4].map((i) => parseInt(h.slice(i, i + 2), 16) / 255)
+      .map((c) => (c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4))
+      .reduce((sum, c, i) => sum + c * [0.2126, 0.7152, 0.0722][i], 0);
+    const l = lum(m[1]);
+    return (1.05 / (l + 0.05)) >= ((l + 0.05) / (lum("23292F") + 0.05)) ? "#FAFAF7" : "#23292F";
+  }
+
+  const SVG = "http://www.w3.org/2000/svg";
+  function walker() {
+    const svg = document.createElementNS(SVG, "svg");
+    svg.setAttribute("viewBox", "0 0 24 24");
+    svg.setAttribute("aria-hidden", "true");
+    svg.setAttribute("class", "walker");
+    [["circle", { cx: "13", cy: "4", r: "2" }],
+     ["path", { d: "M10 22l2-7 3 3v6M8 12l3-4 4 1 2 3M11 8l-1 7" }]].forEach(([tag, attrs]) => {
+      const node = document.createElementNS(SVG, tag);
+      Object.entries(attrs).forEach(([k, v]) => node.setAttribute(k, v));
+      svg.appendChild(node);
+    });
+    return svg;
+  }
+
+  function walkMinutes(text) {
+    const m = /walk about (\d+) min/i.exec(text || "");
+    return m ? m[1] : null;
+  }
+
+  // One option at a glance: walk 3 › Geelong › walk 5 › Tram 109. Every chip names
+  // its line in words, so the colour is never the only clue.
+  function chain(option) {
+    const row = el("span", "chain");
+    const parts = [];
+    const walk = (mins) => {
+      if (!mins) return;
+      const w = el("span", "walkchip");
+      w.appendChild(walker());
+      w.appendChild(el("span", null, mins));
+      w.appendChild(el("span", "visually-hidden", " min walk"));
+      parts.push(w);
+    };
+    walk(walkMinutes(option.walk_first));
+    (option.legs || []).forEach((leg, i) => {
+      if (i > 0) walk(walkMinutes(leg.change_here));
+      const name = (leg.line || "").replace(/ \(V\/Line\)$/, "");
+      const tram = leg.mode === "tram" || /^Route /.test(name);
+      const label = leg.replacement_bus ? `Bus (${name})` : tram ? name.replace(/^Route /, "Tram ") : name;
+      const chip = el("span", "chip", label);
+      if (leg.colour) {
+        chip.style.setProperty("--line", leg.colour);
+        chip.style.color = inkOn(leg.colour);
+      }
+      chip.title = lineLabel(leg);
+      parts.push(chip);
+    });
+    walk(walkMinutes(option.walk_last));
+    parts.forEach((p, i) => {
+      if (i > 0) { const sep = el("span", "sep", "›"); sep.setAttribute("aria-hidden", "true"); row.appendChild(sep); }
+      row.appendChild(p);
+    });
+    return row;
+  }
+
+  // The "i" key: what each line colour means, in words. Fetched once, when first opened.
+  let keyData = null;
+  async function lineKey() {
+    if (!keyData) {
+      const res = await fetch("/api/lines", { headers: { "Accept": "application/json" } });
+      keyData = res.ok ? (await res.json()).groups || [] : [];
+    }
+    return keyData;
+  }
+
+  function infoButton(box, used, fareNote) {
+    const button = el("button", "info", "i");
+    button.type = "button";
+    button.setAttribute("aria-label", "What the line colours mean");
+    button.setAttribute("aria-expanded", "false");
+    let panel = null;
+    button.addEventListener("click", async () => {
+      if (panel) {
+        panel.hidden = !panel.hidden;
+        button.setAttribute("aria-expanded", String(!panel.hidden));
+        return;
+      }
+      panel = el("div", "key");
+      panel.appendChild(el("h3", null, "Line colours"));
+      const list = el("ul");
+      panel.appendChild(list);
+      box.querySelector(".card-head").after(panel);
+      button.setAttribute("aria-expanded", "true");
+      let groups = [];
+      try { groups = await lineKey(); } catch (e) { groups = []; }
+      if (!groups.length) { list.appendChild(el("li", null, "The colour key isn't available right now.")); return; }
+      groups.forEach((g) => {
+        const li = el("li", used.has((g.colour || "").toUpperCase()) ? "here" : null);
+        const swatch = el("span", "swatch");
+        swatch.style.setProperty("--line", g.colour);
+        li.appendChild(swatch);
+        li.appendChild(el("span", "name", capital(g.name)));
+        const net = g.network === "Metro" ? "" : g.network === "Tram" ? "Trams: " : `${g.network}: `;
+        li.appendChild(el("span", "lines", net + g.lines.join(", ")));
+        if (li.className === "here") li.appendChild(el("span", "visually-hidden", " (in this answer)"));
+        list.appendChild(li);
+      });
+      if (fareNote) {
+        panel.appendChild(el("h3", null, "Fares"));
+        panel.appendChild(el("p", "fare-note", `Prices are estimates: ${fareNote}.`));
+      }
+    });
+    return button;
   }
 
   function stop(kind, colour, time, place, detail) {
@@ -61,8 +181,8 @@
     li.appendChild(el("span", "t", time || ""));
     li.appendChild(el("span", "rail"));
     const what = el("span", "what");
-    if (place) what.appendChild(el("span", "place", place));
-    (detail || []).forEach(([cls, text]) => { if (text) what.appendChild(el("span", cls, text)); });
+    if (place) what.appendChild(el("span", "place", tidy(place)));
+    (detail || []).forEach(([cls, text]) => { if (text) what.appendChild(el("span", cls, tidy(text))); });
     li.appendChild(what);
     return li;
   }
@@ -88,29 +208,44 @@
   function tripCard(card) {
     const box = el("section", "card");
     const head = el("div", "card-head");
-    head.appendChild(el("h2", null, `${card.from} to ${card.to}`));
+    head.appendChild(el("h2", null, `${tidy(card.from)} to ${tidy(card.to)}`));
     head.appendChild(el("p", "when", [card.date, card.arrive_by ? `arriving by ${card.arrive_by}` : ""]
       .filter(Boolean).join(", ")));
+    const used = new Set(card.options.flatMap((o) => (o.legs || []).map((l) => (l.colour || "").toUpperCase())));
+    const fareNote = (card.options.find((o) => o.fare_note) || {}).fare_note;
+    head.appendChild(infoButton(box, used, fareNote));
     box.appendChild(head);
     if (card.notes && card.notes.length) {
       const notes = el("ul", "notes");
-      card.notes.forEach((n) => notes.appendChild(el("li", null, capital(n))));
+      card.notes.forEach((n) => notes.appendChild(el("li", null, capital(tidy(n)))));
       box.appendChild(notes);
     }
+    if (card.status) box.appendChild(el("p", "status", capital(card.status) + "."));
     // Open the train the answer is about: the latest that makes a deadline, else the first.
     const lead = card.options.findIndex((o) => card.latest && o.departs === card.latest);
     card.options.forEach((o, i) => {
       const d = el("details", "option");
       if (i === (lead >= 0 ? lead : 0)) d.open = true;
       const s = el("summary");
-      s.appendChild(el("span", "times", `${o.departs} to ${o.arrives}`));
-      const facts = [o.duration, o.changes ? `${o.changes} change${o.changes > 1 ? "s" : ""}` : "direct"];
+      s.appendChild(el("span", "dur", o.duration || ""));
+      const main = el("span", "sum");
+      const top = el("span", "top");
+      top.appendChild(el("span", "times", `${o.departs} – ${o.arrives}`));
+      const facts = [o.changes ? `${o.changes} change${o.changes > 1 ? "s" : ""}` : "direct"];
       if (o.spare_before_deadline) facts.push(`${o.spare_before_deadline} spare`);
       if (o.chance_of_arriving_by_deadline) facts.push(`${o.chance_of_arriving_by_deadline} chance of making it`);
-      s.appendChild(el("span", "facts", facts.filter(Boolean).join(", ")));
-      if (o.warning) s.appendChild(el("span", "flag warning", "Doesn't run as timetabled"));
-      else if (card.latest && card.latest === o.departs) s.appendChild(el("span", "flag makes", "Latest that makes it"));
-      else if (o.meets_deadline) s.appendChild(el("span", "flag misses", "Arrives too late"));
+      top.appendChild(el("span", "facts", facts.filter(Boolean).join(", ")));
+      if (o.warning) top.appendChild(el("span", "flag warning", "Doesn't run as timetabled"));
+      else if (card.latest && card.latest === o.departs) top.appendChild(el("span", "flag makes", "Latest that makes it"));
+      else if (o.meets_deadline) top.appendChild(el("span", "flag misses", "Arrives too late"));
+      main.appendChild(top);
+      main.appendChild(chain(o));
+      const first = (o.legs || [])[0];
+      if (first) main.appendChild(el("span", "from", `${first.departs} from ${tidy(first.from)}`));
+      s.appendChild(main);
+      const fare = el("span", "fare", o.fare || "");
+      if (o.fare_note) fare.title = capital(o.fare_note);
+      s.appendChild(fare);
       d.appendChild(s);
       d.appendChild(strip(o));
       box.appendChild(d);
@@ -123,9 +258,11 @@
     const head = el("div", "card-head");
     const trams = card.departures.filter((d) => d.mode === "tram").length;
     const kind = trams === card.departures.length ? "trams" : trams ? "services" : "trains";
-    head.appendChild(el("h2", null, `Next ${kind} from ${card.station}`));
+    head.appendChild(el("h2", null, `Next ${kind} from ${tidy(card.station)}`));
+    head.appendChild(infoButton(box, new Set(card.departures.map((d) => (d.colour || "").toUpperCase()))));
     box.appendChild(head);
-    (card.notes || []).forEach((n) => box.appendChild(el("p", "notes", capital(n))));
+    (card.notes || []).forEach((n) => box.appendChild(el("p", "notes", capital(tidy(n)))));
+    if (card.status) box.appendChild(el("p", "status", capital(card.status) + "."));
     const ul = el("ul", "board");
     card.departures.forEach((d) => {
       const li = el("li");

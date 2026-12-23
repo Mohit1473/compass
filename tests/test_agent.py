@@ -111,7 +111,7 @@ class TestTools(unittest.TestCase):
         r = late_night.call("plan_trip", {"origin": "Alpha", "destination": "Central",
                                           "leave_after": "07:58"})
         self.assertFalse(any("live" in leg for o in r["options"] for leg in o["legs"]))
-        self.assertIn("more than 90 minutes away", r["live_note"])
+        self.assertIn("live updates start 90 minutes", r["live_note"])
 
     def test_same_train_continuing_is_one_leg(self):
         r = tools().call("plan_trip", {"origin": "Echo", "destination": "Foxtrot",
