@@ -67,8 +67,14 @@
           <option value="at">Leave at</option>
           <option value="by">Arrive by</option>
         </select>
-        <label for="time" class="visually-hidden">Time</label>
-        <input id="time" type="time" hidden>
+        <span id="time" class="clock" role="group" aria-label="Time" hidden>
+          <label for="hour" class="visually-hidden">Hour</label>
+          <select id="hour"></select>
+          <label for="minute" class="visually-hidden">Minutes</label>
+          <select id="minute"></select>
+          <label for="ampm" class="visually-hidden">AM or PM</label>
+          <select id="ampm"><option value="am">AM</option><option value="pm">PM</option></select>
+        </span>
         <label for="day" class="visually-hidden">Day</label>
         <select id="day" hidden>
           <option value="today">Today</option>

@@ -226,6 +226,7 @@ body::before { content: ""; position: fixed; inset: -50%; z-index: -1;
 .when select, .when input { font: inherit; font-size: .9375rem; color: inherit; background: var(--paper);
   border: 1px solid var(--rule); border-radius: 6px; padding: .35rem .5rem; min-height: 2.4rem; }
 .when [hidden] { display: none; }
+.clock { display: inline-flex; gap: .25rem; }
 .trip-note { font-size: .8125rem; color: var(--late); flex: 1 1 8rem; }
 #go { margin-left: auto; font: 700 1rem var(--sans); background: var(--bluestone); color: var(--paper);
   border: 2px solid var(--bluestone); border-radius: 4px; padding: .45rem 1.4rem; cursor: pointer; }

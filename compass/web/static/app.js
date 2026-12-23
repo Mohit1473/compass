@@ -53,6 +53,16 @@
   const list = document.getElementById("suggestions");
   const whenBox = document.getElementById("when");
   const timeBox = document.getElementById("time");
+  const hourBox = document.getElementById("hour");
+  const minuteBox = document.getElementById("minute");
+  const ampmBox = document.getElementById("ampm");
+  // A 12-hour clock with AM and PM on every device (the browser's own time box
+  // follows the computer's settings, often 24-hour).
+  for (let h = 1; h <= 12; h += 1) hourBox.appendChild(new Option(String(h), String(h)));
+  for (let m = 0; m < 60; m += 5) {
+    const mm = String(m).padStart(2, "0");
+    minuteBox.appendChild(new Option(mm, mm));
+  }
   const dayBox = document.getElementById("day");
   const tripNote = document.getElementById("trip-note");
   const go = document.getElementById("go");
@@ -165,15 +175,24 @@
     if (from === YOUR_LOCATION) tripNote.textContent = "Your location can only be where you start.";
   });
 
-  function nextHalfHour() {
+  // The next half hour from 30 minutes' time: 10:12 gives 11:00.
+  function setClock() {
     const t = new Date(Date.now() + 30 * 60000);
     t.setMinutes(t.getMinutes() < 30 ? 30 : 60, 0, 0);
-    return `${String(t.getHours()).padStart(2, "0")}:${String(t.getMinutes()).padStart(2, "0")}`;
+    const h = t.getHours();
+    hourBox.value = String(h % 12 || 12);
+    minuteBox.value = String(t.getMinutes()).padStart(2, "0");
+    ampmBox.value = h < 12 ? "am" : "pm";
   }
+  function clock24() {
+    const h = Number(hourBox.value) % 12 + (ampmBox.value === "pm" ? 12 : 0);
+    return `${String(h).padStart(2, "0")}:${minuteBox.value}`;
+  }
+  let clockSet = false;
   whenBox.addEventListener("change", () => {
     const timed = whenBox.value !== "now";
     timeBox.hidden = dayBox.hidden = !timed;
-    if (timed && !timeBox.value) timeBox.value = nextHalfHour();
+    if (timed && !clockSet) { setClock(); clockSet = true; }
   });
   trip.addEventListener("submit", (e) => {
     e.preventDefault();
@@ -189,11 +208,15 @@
       return;
     }
     tripNote.textContent = "";
+    // Compass gets the 24-hour time (no doubt about 12:30); the visitor sees AM or PM.
     let question = `${fromBox.dataset.here ? "my location" : from} to ${to}`;
-    if (whenBox.value !== "now" && timeBox.value) {
-      question += ` ${whenBox.value === "by" ? "by" : "at"} ${timeBox.value} ${dayBox.value}`;
+    let shown = `${fromBox.dataset.here ? YOUR_LOCATION : from} to ${to}`;
+    if (whenBox.value !== "now") {
+      const word = whenBox.value === "by" ? "by" : "at";
+      question += ` ${word} ${clock24()} ${dayBox.value}`;
+      shown += ` ${word} ${hourBox.value}:${minuteBox.value} ${ampmBox.value} ${dayBox.value}`;
     }
-    ask(question, fromBox.dataset.here ? question.replace(/^my location/, YOUR_LOCATION) : question);
+    ask(question, shown);
   });
 
   function el(tag, cls, text) {
