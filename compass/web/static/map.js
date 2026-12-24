@@ -51,13 +51,15 @@ window.CompassMap = (function () {
     svg.setAttribute("viewBox", `${view.x} ${view.y} ${view.w} ${view.h}`);
     schedule();
   }
-  function fit(b, padPx) {
-    const s = size(), pad = padPx === undefined ? 40 : padPx;
+  // label: extra room on the right, in pixels, for the names drawn beside the stops.
+  function fit(b, padPx, label) {
+    const s = size(), pad = padPx === undefined ? 40 : padPx, room = label || 0;
     const x0 = X(b.w), x1 = X(b.e), y0 = Y(b.n), y1 = Y(b.s);
     const w = Math.max(x1 - x0, 4), h = Math.max(y1 - y0, 4);
-    const scale = Math.max(w / Math.max(s.w - 2 * pad, 50), h / Math.max(s.h - 2 * pad, 50));
+    const scale = Math.max(w / Math.max(s.w - 2 * pad - room, 50), h / Math.max(s.h - 2 * pad, 50));
     const vw = s.w * scale;
-    setView({ x: (x0 + x1) / 2 - vw / 2, y: (y0 + y1) / 2 - (vw * s.h / s.w) / 2, w: vw, h: vw * s.h / s.w });
+    const cx = (x0 + x1) / 2 + room * scale / 2;
+    setView({ x: cx - vw / 2, y: (y0 + y1) / 2 - (vw * s.h / s.w) / 2, w: vw, h: vw * s.h / s.w });
   }
   function zoomAt(factor, px, py) {
     const s = size();
@@ -215,8 +217,12 @@ window.CompassMap = (function () {
       if (!first && !last && i % 2 === 0) return;      // a change: drawn once
       make("circle", { cx: X(s.lon), cy: Y(s.lat), r: px(first || last ? 8 : 6),
         class: last ? "end" : "stop" }, over);
-      label(first ? s.name : last ? s.name : `Change · ${s.name}`, X(s.lon) + px(12), Y(s.lat) + px(5), px,
-        { size: 14, cls: "strong" });
+      // Changes are named on the left, so they never run into the destination's name.
+      if (first || last) {
+        label(s.name, X(s.lon) + px(12), Y(s.lat) + px(5), px, { size: 14, cls: "strong" });
+      } else {
+        label(`Change · ${s.name}`, X(s.lon) - px(12), Y(s.lat) - px(8), px, { size: 14, cls: "strong", anchor: "end" });
+      }
     });
   }
 
@@ -338,7 +344,7 @@ window.CompassMap = (function () {
     legend([["#FAFAF7", "Start and change", "ring"], ["#A63A16", "Where you're going"]]);
     const all = legs.flatMap((l) => l.stops);
     fit({ n: Math.max(...all.map((s) => s.lat)) + 0.004, s: Math.min(...all.map((s) => s.lat)) - 0.004,
-      w: Math.min(...all.map((s) => s.lon)) - 0.006, e: Math.max(...all.map((s) => s.lon)) + 0.006 }, 50);
+      w: Math.min(...all.map((s) => s.lon)) - 0.006, e: Math.max(...all.map((s) => s.lon)) + 0.006 }, 50, 150);
   }
 
   // -- Explore: tap a station to see its time and plan the trip

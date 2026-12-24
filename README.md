@@ -14,7 +14,11 @@ a tool, and a guard checks each one before you see it.
 **Live demo:** [compass-y753.onrender.com](https://compass-y753.onrender.com) (free hosting:
 the first visit after a quiet spell takes about a minute while the server wakes up)
 
-![Compass planning Deer Park to Richmond, arriving by 9:00 am: the journey card shows V/Line to Southern Cross and the Frankston line to Richmond, with the latest train that makes it; the trip is folded into one line at the bottom, ready for a follow-up](docs/screenshots/web-journey.png)
+![Compass on a wide screen, planning Deer Park to Richmond by 9:00 am tomorrow: the chat shows the journey card with the latest train that makes it (8:04, V/Line to Southern Cross, then the Frankston line), the map beside it draws the trip along the real lines, and the trip is folded into one line at the bottom, ready for a follow-up](docs/screenshots/web-journey.png)
+
+**Three ways to use it: Get there, Explore, Day out.**
+
+![The bottom panel in each of its three modes. Get there: From Deer Park, To Richmond, arrive by 9:00 AM tomorrow, with a box to ask about the trip. Explore: From Glenferrie only, leave at 8:00 AM tomorrow, within 30 minutes. Day out: From Glenferrie, To Williamstown, leave at 10:00 AM tomorrow, for a full day](docs/screenshots/web-modes.png)
 
 ## How it works
 
@@ -80,11 +84,15 @@ flowchart LR
 
 ## See it in action
 
-<p align="center">
-  <img src="docs/screenshots/web-phone-plan.png" width="320" alt="On a phone: From is Your location, typing rmit in To suggests the RMIT University tram stop, arriving by 9:00 AM tomorrow, with a box to ask about the trip">
-  &nbsp;
-  <img src="docs/screenshots/web-phone-trip.png" width="320" alt="Will I make it? The answer: from Glenferrie station, by train to Melbourne Central and a 5-minute walk to RMIT, the latest train that makes 9:00, and the trip folded into one line">
-</p>
+**Explore** shows every station you can reach in the time you have, coloured on the map
+by how long it takes; tap one to plan the trip.
+
+![Explore from Glenferrie at 8:00 am: 63 stations within 30 minutes, counting the wait for the train, with a slider to change the time and the closest stations listed; the map colours each reachable station in 15-minute bands, with Glenferrie marked You](docs/screenshots/web-explore.png)
+
+**Day out** plans a day somewhere: the trip there, what's a walk from the station for 2
+hours, half a day or a full day, and the trains home.
+
+![Day out in Williamstown for a full day: the 10:17 am train there, arriving 10:57 am, then places a walk away, grouped by the water, things to see and museums, each with its walk time; the map shows them as numbered pins around Williamstown and Williamstown Beach stations](docs/screenshots/web-dayout.png)
 
 To run it yourself, every command is in the [technical reference](docs/technical.md).
 
