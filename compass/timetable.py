@@ -51,6 +51,8 @@ CREATE TABLE service_alias (service_id TEXT PRIMARY KEY, same_as TEXT NOT NULL);
 CREATE TABLE trip_alias (trip_id TEXT PRIMARY KEY, same_as TEXT NOT NULL);
 CREATE TABLE walks (a TEXT NOT NULL, b TEXT NOT NULL, seconds INTEGER NOT NULL,
                     PRIMARY KEY (a, b));
+CREATE TABLE segments (line TEXT NOT NULL, network TEXT NOT NULL, a TEXT NOT NULL,
+                       b TEXT NOT NULL, PRIMARY KEY (line, a, b));
 """
 INDEXES = """
 CREATE INDEX st_station_dep ON stop_times (station_id, dep);
@@ -184,6 +186,8 @@ def build(zip_paths, db_path, since=None, until=None):
                 " WHERE r.replacement = 0 AND st.station_id IN"
                 " (SELECT station_id FROM stations WHERE mode = 'train')"
                 " GROUP BY st.station_id HAVING COUNT(DISTINCT r.line) >= ?", (HUB_MIN_LINES,))
+            # The network map: each line's stretches between neighbouring stops.
+            db.executemany("INSERT INTO segments VALUES (?,?,?,?)", segments(db))
             summary = {
                 "source": ", ".join(z.parent.name + "/" + z.name for z in zip_paths),
                 "networks": ", ".join(networks),
@@ -297,6 +301,24 @@ def _load_feed(z, db, index, many, stations, used, starts, ends, since=None, unt
         starts.append(max(min(r["start_date"] for r in cal), cutoff))
         ends.append(min(max(r["end_date"] for r in cal), horizon))
     return network
+
+
+def segments(db):
+    """[(line, network, a, b)]: every pair of neighbouring stops some trip of a line runs
+    between (a < b), for drawing the network map. Replacement buses are left out. One
+    pass over the timetable, in trip order (about 5 seconds for all of Victoria)."""
+    lines = {r[0]: (r[1], r[2]) for r in db.execute(
+        "SELECT t.trip_id, r.line, r.network FROM trips t JOIN routes r USING (route_id)"
+        " WHERE r.replacement = 0")}
+    found, prev_trip, prev_station = set(), None, None
+    for trip, station in db.execute("SELECT trip_id, station_id FROM stop_times"
+                                    " ORDER BY trip_id, seq"):
+        if trip == prev_trip and station and prev_station and station != prev_station \
+                and trip in lines:
+            line, network = lines[trip]
+            found.add((line, network, min(station, prev_station), max(station, prev_station)))
+        prev_trip, prev_station = trip, station
+    return sorted(found)
 
 
 def metres_between(lat1, lon1, lat2, lon2):
@@ -1243,6 +1265,91 @@ class Timetable:
             if not beaten:
                 keep.append(j)
         return sorted(keep, key=lambda j: (j.departs, j.arrives))
+
+    # -- the network map and Explore
+    def network(self):
+        """(stations, segments) for the map: [Station], [(line, network, a, b)]. Saved
+        when the timetable is built; worked out (slowly, once) for an older timetable."""
+        if getattr(self, "_segments", None) is None:
+            try:
+                self._segments = [tuple(r) for r in self.db.execute(
+                    "SELECT line, network, a, b FROM segments ORDER BY line, a, b")]
+            except sqlite3.OperationalError:            # built before the map existed
+                self._segments = segments(self.db)
+        return self.stations, self._segments
+
+    REACH_MAX_MINUTES = 90
+
+    def reach(self, origin_id, after, minutes=90):
+        """How soon each train station can be reached from a train station, leaving at or
+        after `after`: {station_id: arrival datetime} for those reached within `minutes`
+        (the wait for the first train included). Trains and replacement buses only (no
+        trams), with the same change times as journeys: 2 minutes, 5 between Metro and
+        V/Line, none when the same train carries on under a new number.
+        One pass over the trains leaving in the window, earliest first (a connection
+        scan), so every station is worked out together in well under a second."""
+        if after.tzinfo is None:
+            raise ValueError("'after' must be timezone-aware")
+        minutes = max(1, min(int(minutes), self.REACH_MAX_MINUTES))
+        trains = [s.station_id for s in self._stations if s.mode == "train"]
+        marks_st = ",".join("?" * len(trains))
+        base = after.astimezone(timezone.utc)
+        calls = {}
+        local = after.astimezone(TZ)
+        for service_date in (local.date() - timedelta(days=1), local.date()):
+            services = self.services_on(service_date)
+            if not services:
+                continue
+            start = service_day_start(service_date)
+            shift = int((start - base).total_seconds())       # service seconds -> ours
+            lo, hi = -shift, -shift + minutes * 60
+            if hi < 0:
+                continue
+            marks = ",".join("?" * len(services))
+            sql = ("SELECT st.trip_id, st.seq, st.station_id, st.arr, st.dep, t.block_id,"
+                   " r.network FROM stop_times st"
+                   " JOIN trips t ON t.trip_id = st.trip_id"
+                   " JOIN routes r ON r.route_id = t.route_id"
+                   f" WHERE st.station_id IN ({marks_st}) AND st.dep BETWEEN ? AND ?"  # nosec B608  # reviewed
+                   f" AND t.service_id IN ({marks})")  # nosec B608  # reviewed
+            for r in self.db.execute(sql, (*trains, max(lo, 0), hi, *services)):
+                calls.setdefault((service_date, r["trip_id"]), []).append(
+                    (r["seq"], r["station_id"], r["arr"] + shift, r["dep"] + shift,
+                     r["block_id"], r["network"]))
+        connections = []
+        for (_, trip), stops in calls.items():
+            stops.sort()
+            for a, b in zip(stops, stops[1:]):
+                if a[1] != b[1]:
+                    connections.append((a[3], b[2], trip, a[1], b[1], a[4], a[5]))
+        connections.sort()
+        best = {origin_id: 0}            # station -> seconds after `after`
+        came = {origin_id: None}         # station -> (trip, block, network, arrived)
+        boarded = set()
+        stay = self.STAY_ON_SECONDS
+        change = int(self.MIN_CHANGE.total_seconds())
+        cross = int(self.MIN_CROSS_NETWORK_CHANGE.total_seconds())
+        for dep, arr, trip, a, b, block, network in connections:
+            if dep < 0:
+                continue
+            if trip not in boarded:
+                if a not in best:
+                    continue
+                prev = came[a]
+                if prev is None:
+                    need = 0
+                elif block and prev[1] == block and 0 <= dep - prev[3] <= stay:
+                    need = 0                     # the same train, under a new number
+                else:
+                    need = change if prev[2] == network else cross
+                if best[a] + need > dep:
+                    continue
+                boarded.add(trip)
+            if arr < best.get(b, 1 << 30):
+                best[b], came[b] = arr, (trip, block, network, arr)
+        limit = minutes * 60
+        return {sid: (base + timedelta(seconds=secs)).astimezone(TZ)
+                for sid, secs in best.items() if sid != origin_id and secs <= limit}
 
     def trip_stops(self, trip_id, service_date):
         """Every call of a trip, in order, with times."""

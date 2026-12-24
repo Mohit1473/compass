@@ -13,12 +13,19 @@
   const hereButton = document.getElementById("here");
   const hereLabel = document.getElementById("here-label");
   const hereNote = document.getElementById("here-note");
+  // The privacy note shows when location is turned on, then makes room after a few
+  // seconds (the button still says "Using your location").
+  let noteTimer = null;
+  const PRIVACY = "Only for this conversation, never stored. Tap again to stop.";
   function showHere(note) {
     hereButton.setAttribute("aria-pressed", String(Boolean(here)));
     hereLabel.textContent = here ? "Using your location" : "Use my location";
     askHint();
-    hereNote.textContent = note !== undefined ? note
-      : here ? "Only for this conversation, never stored. Tap again to stop." : "";
+    hereNote.textContent = note !== undefined ? note : here ? PRIVACY : "";
+    clearTimeout(noteTimer);
+    if (hereNote.textContent === PRIVACY) {
+      noteTimer = setTimeout(() => { if (hereNote.textContent === PRIVACY) hereNote.textContent = ""; }, 6000);
+    }
   }
   hereButton.addEventListener("click", () => {
     if (here) {
@@ -69,6 +76,121 @@
   const summary = document.getElementById("summary");
   const summaryTrip = document.getElementById("summary-trip");
 
+  // -- Get there, Explore or Day out. Explore needs only From (every station you can
+  // reach, on the map); Day out needs From and To (the trip, places a short walk
+  // away, trains home). Both look up to a week ahead.
+  const modeButtons = [...document.querySelectorAll("[data-mode]")];
+  const dateBox = document.getElementById("date");
+  const stayBox = document.getElementById("stay");
+  const within = document.getElementById("within");
+  const limitBox = document.getElementById("limit");
+  const limitValue = document.getElementById("limit-value");
+  const swapButton = document.getElementById("swap");
+  const toEnd = toBox.closest(".end");
+  const mapEl = document.getElementById("map");
+  let mode = "go";
+  let lastExplore = null;
+  (function fillDates() {
+    const fmt = new Intl.DateTimeFormat("en-AU", { weekday: "short", day: "numeric", month: "short" });
+    for (let i = 0; i < 7; i += 1) {
+      const d = new Date(); d.setDate(d.getDate() + i);
+      const iso = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+      dateBox.appendChild(new Option(i === 0 ? "Today" : i === 1 ? "Tomorrow" : fmt.format(d), iso));
+    }
+  })();
+  function setMode(next) {
+    mode = next;
+    modeButtons.forEach((b) => b.setAttribute("aria-pressed", String(b.dataset.mode === next)));
+    if (collapsed()) expand();
+    const explore = next === "explore", plain = next === "go";
+    toEnd.hidden = explore; swapButton.hidden = explore;
+    trip.classList.toggle("single", explore);
+    toBox.placeholder = next === "dayout" ? "To: where you'd like to spend the day" : "To: station, stop or suburb";
+    within.hidden = !explore;
+    stayBox.hidden = next !== "dayout";
+    // "Arrive by" is for Get there; Explore and Day out leave at a time.
+    const by = whenBox.querySelector('option[value="by"]');
+    by.hidden = by.disabled = !plain;
+    if (!plain && whenBox.value === "by") whenBox.value = "at";
+    if (plain) dayBox.value = dateBox.selectedIndex === 1 ? "tomorrow" : "today";
+    else dateBox.selectedIndex = dayBox.value === "tomorrow" ? 1 : dateBox.selectedIndex > 1 ? dateBox.selectedIndex : 0;
+    box.hidden = !plain;
+    const composer = box.closest(".composer");
+    if (plain) composer.appendChild(go); else details.querySelector(".when").appendChild(go);
+    composer.classList.toggle("empty", !plain);
+    syncWhen();
+    tripNote.textContent = "";
+    askHint();
+  }
+  modeButtons.forEach((b) => b.addEventListener("click", () => setMode(b.dataset.mode)));
+  limitBox.addEventListener("input", () => {
+    limitValue.textContent = `${limitBox.value} min`;
+    if (lastExplore) lastExplore.update(Number(limitBox.value));
+  });
+
+  // -- the handle between the chat and the map (wide screens): drag it, or focus it and
+  // use the arrow keys; a double-click goes back to the usual width. The width is
+  // remembered in this browser only.
+  const divider = document.getElementById("divider");
+  const PANE_KEY = "compass-pane";
+  function paneLimits() {
+    const rem = parseFloat(getComputedStyle(document.documentElement).fontSize) || 16;
+    return [Math.min(Math.max(24 * rem, innerWidth * 0.25), innerWidth * 0.5), innerWidth * 0.6];
+  }
+  function paneNow() { return document.querySelector(".platform").getBoundingClientRect().width; }
+  function describePane() {
+    const share = Math.round(paneNow() / innerWidth * 100);
+    divider.setAttribute("aria-valuenow", String(share));
+    divider.setAttribute("aria-valuetext", `The chat has ${share}% of the width`);
+  }
+  function setPane(px, save) {
+    const [lo, hi] = paneLimits();
+    const v = Math.round(Math.min(Math.max(px, lo), hi));
+    document.documentElement.style.setProperty("--pane", `${v}px`);
+    if (save) { try { localStorage.setItem(PANE_KEY, String(v / innerWidth)); } catch (e) { /* private mode */ } }
+    describePane();
+    if (window.CompassMap) CompassMap.redraw();
+  }
+  function resetPane() {
+    document.documentElement.style.removeProperty("--pane");
+    try { localStorage.removeItem(PANE_KEY); } catch (e) { /* private mode */ }
+    describePane();
+    if (window.CompassMap) CompassMap.redraw();
+  }
+  divider.setAttribute("aria-valuemin", "25");
+  divider.setAttribute("aria-valuemax", "60");
+  try {
+    const saved = parseFloat(localStorage.getItem(PANE_KEY));
+    if (saved > 0 && saved < 1) setPane(saved * innerWidth, false);
+  } catch (e) { /* private mode */ }
+  describePane();
+  divider.addEventListener("pointerdown", (e) => {
+    divider.setPointerCapture(e.pointerId);
+    divider.classList.add("active"); document.body.classList.add("resizing");
+    e.preventDefault();
+  });
+  divider.addEventListener("pointermove", (e) => {
+    if (divider.hasPointerCapture(e.pointerId)) setPane(e.clientX, false);
+  });
+  const dropped = (e) => {
+    if (!divider.classList.contains("active")) return;
+    divider.classList.remove("active"); document.body.classList.remove("resizing");
+    setPane(paneNow(), true);
+  };
+  divider.addEventListener("pointerup", dropped);
+  divider.addEventListener("pointercancel", dropped);
+  divider.addEventListener("dblclick", resetPane);
+  divider.addEventListener("keydown", (e) => {
+    const step = e.shiftKey ? 96 : 24, [lo, hi] = paneLimits();
+    const to = { ArrowLeft: paneNow() - step, ArrowRight: paneNow() + step, Home: lo, End: hi }[e.key];
+    if (to === undefined) return;
+    e.preventDefault(); setPane(to, true);
+  });
+  window.addEventListener("resize", () => {
+    if (document.documentElement.style.getPropertyValue("--pane")) setPane(paneNow(), false);
+    else describePane();
+  });
+
   // After an answer the trip folds into one line, so the answers get the screen;
   // "Edit trip" (or tapping the line) opens the boxes again.
   function mark(cls, path) {
@@ -82,33 +204,112 @@
     });
     return svg;
   }
-  function collapse() {
-    const t = tripBoxes();
-    if (!t) return;
+  // force: fold even with the boxes empty (the grab handle), as "Plan a trip".
+  function collapse(force) {
+    const map = mode !== "go";
+    const from = fromBox.dataset.here ? YOUR_LOCATION : fromBox.value.trim();
+    const to = toBox.value.trim();
+    if (!from || (mode !== "explore" && !to)) {
+      if (!force) return;
+      closeList();
+      summaryTrip.replaceChildren(el("span", "sum-ends", "Plan a trip, explore or a day out"),
+        el("span", "sum-when", "Tap to open"));
+      folded();
+      return;
+    }
     const ends = el("span", "sum-ends");
     ends.appendChild(mark("from-mark", [["circle", { cx: 12, cy: 12, r: 6.5 }]]));
     // Short names on one line: "RMIT University", not "RMIT University/Swanston St".
     const short = (name) => name.split("/")[0];
-    ends.appendChild(el("span", "name", fromBox.dataset.here ? YOUR_LOCATION : short(t.from)));
-    ends.appendChild(el("span", "arrow", "→"));
-    ends.appendChild(mark("to-mark", [["path", { d: "M12 21s-6.5-6.1-6.5-11.2A6.5 6.5 0 0 1 18.5 9.8C18.5 14.9 12 21 12 21z" }],
-                                      ["circle", { cx: 12, cy: 9.8, r: 2.4 }]]));
-    ends.appendChild(el("span", "name", short(t.to)));
-    summaryTrip.replaceChildren(ends, el("span", "sum-when", whenText()));
+    ends.appendChild(el("span", "name", short(from)));
+    if (mode !== "explore") {
+      ends.appendChild(el("span", "arrow", "→"));
+      ends.appendChild(mark("to-mark", [["path", { d: "M12 21s-6.5-6.1-6.5-11.2A6.5 6.5 0 0 1 18.5 9.8C18.5 14.9 12 21 12 21z" }],
+                                        ["circle", { cx: 12, cy: 9.8, r: 2.4 }]]));
+      ends.appendChild(el("span", "name", short(to)));
+    }
+    const stayWords = mode === "dayout" ? ` · ${stayBox.options[stayBox.selectedIndex].text}` : "";
+    const when = map ? `${mode === "explore" ? "Explore" : "Day out"}${stayWords} · ${capital(mapWhenText())}` : whenText();
+    summaryTrip.replaceChildren(ends, el("span", "sum-when", when));
+    closeList();
+    folded();
+  }
+  function folded() {
     details.hidden = true; summary.hidden = false;
     document.getElementById("here-row").hidden = true;
-    go.textContent = "Ask";
+    go.textContent = mode !== "go" ? "Go" : "Ask";
+    grab.setAttribute("aria-expanded", "false");
+    grab.setAttribute("aria-label", "Open the trip boxes (or drag up)");
     askHint();
   }
   function expand() {
     details.hidden = false; summary.hidden = true;
     document.getElementById("here-row").hidden = false;
     go.textContent = "Go";
+    grab.setAttribute("aria-expanded", "true");
+    grab.setAttribute("aria-label", "Fold the trip boxes (or drag down)");
     askHint();
   }
+
+  // The handle on the panel's yellow edge: tap it, drag it (up opens, down folds) or
+  // use the arrow keys.
+  const grab = document.getElementById("grab");
+  const platform = document.querySelector(".platform");
+  function toggle() { if (collapsed()) expand(); else collapse(true); }
+  let drag = null;
+  grab.addEventListener("pointerdown", (e) => {
+    grab.setPointerCapture(e.pointerId);
+    drag = { y: e.clientY, moved: 0 };
+    grab.classList.add("active"); platform.classList.add("dragging");
+  });
+  grab.addEventListener("pointermove", (e) => {
+    if (!drag) return;
+    drag.moved = e.clientY - drag.y;
+    // A little give, so the panel follows the finger, then settles.
+    const give = Math.max(-40, Math.min(60, drag.moved * 0.5));
+    platform.style.transform = `translateY(${give}px)`;
+  });
+  const letGo = () => {
+    if (!drag) return;
+    const moved = drag.moved;
+    drag = null;
+    grab.classList.remove("active"); platform.classList.remove("dragging");
+    platform.classList.add("settle"); platform.style.transform = "";
+    setTimeout(() => platform.classList.remove("settle"), 200);
+    if (Math.abs(moved) < 6) toggle();
+    else if (moved > 0 && !collapsed()) collapse(true);
+    else if (moved < 0 && collapsed()) expand();
+    placeLatest();
+  };
+  grab.addEventListener("pointerup", letGo);
+  grab.addEventListener("pointercancel", letGo);
+  grab.addEventListener("click", (e) => { if (e.detail === 0) toggle(); });   // keyboard Enter/Space
+  grab.addEventListener("keydown", (e) => {
+    if (e.key === "ArrowUp" && collapsed()) { e.preventDefault(); expand(); }
+    else if (e.key === "ArrowDown" && !collapsed()) { e.preventDefault(); collapse(true); }
+  });
+
+  // "Latest answer": shown only when the newest question is out of sight below.
+  const latest = document.getElementById("latest");
+  function lastTurn() { return [...conversation.querySelectorAll(".turn.you")].pop(); }
+  function placeLatest() {
+    const last = lastTurn();
+    const top = platform.getBoundingClientRect().top;
+    latest.hidden = !last || last.getBoundingClientRect().top < top - 40;
+    latest.style.bottom = `${Math.max(0, innerHeight - top) + 14}px`;
+  }
+  latest.addEventListener("click", () => { const last = lastTurn(); if (last) scrollDown(last); });
+  addEventListener("scroll", placeLatest, { passive: true });
+  addEventListener("resize", placeLatest);
+  if (window.ResizeObserver) new ResizeObserver(placeLatest).observe(platform);
   function collapsed() { return details.hidden; }
+  // Editing puts the cursor back in To without popping up suggestions for what's
+  // already there (typing brings them back).
+  let quietFocus = false;
   [summaryTrip, document.getElementById("edit")].forEach((b) => b.addEventListener("click", () => {
-    expand(); toBox.focus();
+    expand();
+    const target = mode === "explore" ? fromBox : toBox;
+    quietFocus = true; target.focus(); quietFocus = false;
   }));
 
   // What the boxes say goes with every question, so "what's my ETA?" typed in the
@@ -145,6 +346,7 @@
   let field = null, options = [], active = -1, lookup = null, timer = null;
   function closeList() {
     list.hidden = true; list.replaceChildren(); options = []; active = -1;
+    grab.hidden = false;
     [fromBox, toBox].forEach((b) => { b.setAttribute("aria-expanded", "false");
       b.removeAttribute("aria-activedescendant"); });
   }
@@ -176,6 +378,7 @@
       list.appendChild(li);
     });
     list.hidden = false;
+    grab.hidden = true;                     // never under a suggestion
     box.setAttribute("aria-expanded", "true");
   }
   function highlight(i) {
@@ -217,7 +420,7 @@
       askHint();
       clearTimeout(timer); timer = setTimeout(() => suggest(b), 150);
     });
-    b.addEventListener("focus", () => suggest(b));
+    b.addEventListener("focus", () => { if (!quietFocus) suggest(b); });
     b.addEventListener("blur", () => setTimeout(() => { if (field === b) closeList(); }, 100));
     b.addEventListener("keydown", (e) => {
       if (e.key === "Escape") {               // also stops suggestions still on their way
@@ -248,23 +451,27 @@
     ampmBox.value = h < 12 ? "am" : "pm";
     // Past midnight (11:52 pm gives 12:30 am): that's tomorrow.
     dayBox.value = t.toDateString() === new Date().toDateString() ? "today" : "tomorrow";
+    if (dateBox.selectedIndex <= 1) dateBox.selectedIndex = dayBox.value === "today" ? 0 : 1;
   }
   function clock24() {
     const h = Number(hourBox.value) % 12 + (ampmBox.value === "pm" ? 12 : 0);
     return `${String(h).padStart(2, "0")}:${minuteBox.value}`;
   }
   let clockSet = false;
-  whenBox.addEventListener("change", () => {
+  function syncWhen() {
     const timed = whenBox.value !== "now";
-    timeBox.hidden = dayBox.hidden = !timed;
+    timeBox.hidden = !timed;
+    dayBox.hidden = !timed || mode !== "go";
+    dateBox.hidden = !timed || mode === "go";
     if (timed && !clockSet) { setClock(); clockSet = true; }
-    askHint();
-  });
+  }
+  whenBox.addEventListener("change", () => { syncWhen(); askHint(); });
   // Go: the boxes, the question, or both. The boxes alone plan the trip; a question
   // goes with whatever the boxes say, so "will I make it?" means this trip.
   trip.addEventListener("submit", (e) => {
     e.preventDefault();
     closeList();
+    if (mode !== "go") { runMap(); return; }
     const text = box.value.trim();
     const from = fromBox.value.trim(), to = toBox.value.trim();
     if (!text && !(from && to)) {
@@ -619,7 +826,14 @@
       if (data.location_note) { here = null; showHere(data.location_note); }
       if (data.text) reply.appendChild(words(data.text));
       (data.cards || []).forEach((c) => reply.appendChild(c.kind === "trip" ? tripCard(c) : departuresCard(c)));
-      if (tripBoxes()) collapse();
+      const tripShown = (data.cards || []).filter((c) => c.kind === "trip").pop();
+      if (tripShown && window.CompassMap) {
+        let lead = tripShown.options.findIndex((o) => tripShown.latest && o.departs === tripShown.latest);
+        if (lead < 0) lead = Math.max(0, tripShown.options.findIndex((o) => !o.warning));
+        CompassMap.trip(tripShown, tripShown.options[lead]);
+        reply.appendChild(showMapButton());
+      }
+      if (tripBoxes()) { collapse(); scrollDown(mine); }
     } catch (e) {
       timers.forEach(clearTimeout);
       waiting.remove();
@@ -628,6 +842,287 @@
       busy = false; go.disabled = false;
     }
   }
+
+  // -- Explore and Day out
+  function clock12(hhmm) {
+    const m = /^(\d{1,2}):(\d{2})$/.exec(hhmm || "");
+    if (!m) return hhmm || "";
+    const h = Number(m[1]);
+    return `${h % 12 || 12}:${m[2]} ${h < 12 ? "am" : "pm"}`;
+  }
+  function mapWhen() {
+    return whenBox.value === "now" ? { time: "", date: "" } : { time: clock24(), date: dateBox.value };
+  }
+  function mapWhenText() {
+    if (whenBox.value === "now") return "leaving now";
+    return `leaving ${hourBox.value}:${minuteBox.value} ${ampmBox.value} · ${dateBox.options[dateBox.selectedIndex].text}`;
+  }
+  function showMapButton() {
+    const b = el("button", "show-map", "Show on map");
+    b.type = "button";
+    b.addEventListener("click", () => { mapEl.classList.add("open"); CompassMap.fit();
+      document.getElementById("map-close").focus(); });
+    return b;
+  }
+  document.getElementById("map-close").addEventListener("click", () => mapEl.classList.remove("open"));
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape" && mapEl.classList.contains("open")) mapEl.classList.remove("open");
+  });
+
+  // One request for Explore or Day out: the question shown on the right, a line while
+  // it works, then the answer (or what went wrong).
+  async function request(url, payload, shown, about, working) {
+    if (busy) return null;
+    busy = true; go.disabled = true;
+    const welcome = document.getElementById("welcome");
+    if (welcome) welcome.remove();
+    const mine = turn("you");
+    const said = el("p", null, shown);
+    said.appendChild(el("span", "about", about));
+    mine.appendChild(said);
+    const reply = turn("compass");
+    const waiting = el("p", "thinking", working);
+    waiting.setAttribute("role", "status");
+    reply.appendChild(waiting);
+    scrollDown(mine);
+    try {
+      const res = await fetch(url, { method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload) });
+      let data = {};
+      try { data = await res.json(); } catch (e) { data = {}; }
+      waiting.remove();
+      if (!res.ok) {
+        reply.appendChild(el("p", "problem", data.error || "Compass didn't reply in time. Please try again."));
+        return null;
+      }
+      return { data, node: reply };
+    } catch (e) {
+      waiting.remove();
+      reply.appendChild(el("p", "problem", "Couldn't reach Compass. Check your connection and try again."));
+      return null;
+    } finally {
+      busy = false; go.disabled = false;
+    }
+  }
+
+  async function runMap() {
+    const from = fromBox.value.trim(), to = toBox.value.trim();
+    const explore = mode === "explore";
+    if (!from) { tripNote.textContent = "Add where you're starting from."; fromBox.focus(); return; }
+    if (!explore && !to) { tripNote.textContent = "Add where you'd like to spend the day."; toBox.focus(); return; }
+    if (fromBox.dataset.here && !here) {
+      tripNote.textContent = "Allow your location first, or type where you're starting from.";
+      return;
+    }
+    tripNote.textContent = "";
+    const fromName = fromBox.dataset.here ? YOUR_LOCATION : from;
+    const payload = Object.assign({ from: fromName, location: fromBox.dataset.here ? here : null }, mapWhen());
+    if (!explore) payload.to = to;
+    if (!explore) payload.stay = stayBox.value;
+    const about = `From: ${fromName} · ${mapWhenText()}${explore ? ` · within ${limitBox.value} min`
+      : ` · ${stayBox.options[stayBox.selectedIndex].text.toLowerCase()}`}`;
+    const reply = await request(explore ? "/api/explore" : "/api/dayout", payload,
+      explore ? "Where can I go?" : `Day out in ${to}`, about,
+      explore ? "Finding stations you can reach" : `Finding places near ${to}`);
+    if (!reply) return;
+    reply.node.appendChild(explore ? exploreCard(reply.data) : dayoutCard(reply.data));
+    reply.node.appendChild(showMapButton());
+    collapse();                         // the answer gets the screen
+    scrollDown(reply.node.previousElementSibling);
+  }
+
+  function notesList(notes) {
+    const ul = el("ul", "notes");
+    (notes || []).forEach((n) => ul.appendChild(el("li", null, n)));
+    return ul;
+  }
+
+  // Choosing a station from Explore plans the trip there in Get there.
+  function planTo(name) {
+    const day = dateBox.selectedIndex;
+    setMode("go");
+    toBox.value = name;
+    if (whenBox.value !== "now" && day > 1) {
+      tripNote.textContent = "Trips are planned for today or tomorrow: choose one, then tap Go.";
+      toBox.focus();
+      return;
+    }
+    trip.requestSubmit();
+  }
+
+  function exploreCard(data) {
+    const card = el("section", "reach");
+    const lead = el("p", "lead");
+    const listHead = el("h3");
+    const ol = el("ol");
+    // The slider stays with the answer, so it works with the panel folded.
+    const slide = el("label", "slide");
+    const range = el("input");
+    range.type = "range"; range.min = "10"; range.max = "90"; range.step = "5"; range.value = limitBox.value;
+    const shown = el("output", null, `${limitBox.value} min`);
+    slide.append(document.createTextNode("Within"), range, shown);
+    range.addEventListener("input", () => {
+      limitBox.value = range.value; limitValue.textContent = `${range.value} min`;
+      update(Number(range.value));
+    });
+    if (lastExplore) lastExplore.retire();
+    card.append(lead, slide, notesList(data.notes), listHead, ol);
+    function update(limit) {
+      range.value = String(limit); shown.textContent = `${limit} min`;
+      const inside = data.stations.filter((s) => s.minutes <= limit);
+      if (!inside.length) {
+        // Nothing in time: say why (when the first train leaves), not "0 stations".
+        const first = data.first_train;
+        lead.replaceChildren(el("strong", null, `No station within ${limit} minutes. `),
+          document.createTextNode(first
+            ? `The next train from ${data.from} leaves at ${first.departs}, ${first.minutes} minutes after ${data.leaves}. Slide to a longer time, or choose a later start.`
+            : `No train leaves ${data.from} in the 3 hours after ${data.leaves}, ${data.date}. Choose a later start or another day.`));
+      } else {
+        lead.replaceChildren(document.createTextNode(`From ${data.from} at ${data.leaves}, ${data.date}, you can reach `),
+          el("strong", null, `${inside.length} station${inside.length === 1 ? "" : "s"}`),
+          document.createTextNode(` within ${limit} minutes, counting the wait for the train. The map shows how far each one is.`));
+      }
+      listHead.textContent = inside.length ? `Closest within ${limit} minutes` : "";
+      ol.replaceChildren();
+      inside.slice(0, 10).forEach((s) => {
+        const li = el("li");
+        const b = el("button", null, s.name);
+        b.type = "button";
+        b.setAttribute("aria-label", `${s.name}, ${s.minutes} minutes: plan this trip`);
+        b.addEventListener("click", () => planTo(s.name));
+        li.append(b, el("b", null, `${s.minutes} min`));
+        ol.appendChild(li);
+      });
+      CompassMap.limit(limit, data);
+    }
+    lastExplore = { data, update, retire: () => { range.disabled = true; slide.title = "A newer search is on the map"; } };
+    CompassMap.explore(data, Number(limitBox.value));
+    update(Number(limitBox.value));
+    return card;
+  }
+
+  function tripWords(t) {
+    const changes = t.changes ? `change at ${t.change_at.map(tidy).join(", ")}` : "direct";
+    return `${t.duration} · ${changes}${t.fare ? ` · ${t.fare}` : ""}`;
+  }
+  function dayoutCard(d) {
+    const card = el("section", "dayout");
+    if (d.go) {
+      const row = el("div", "go");
+      row.appendChild(el("span", "tm", clock12(d.go.departs)));
+      const what = el("span");
+      what.append(el("b", null, `Getting there: arrive ${clock12(d.go.arrives)}`), el("small", null, tripWords(d.go)));
+      row.appendChild(what);
+      card.appendChild(row);
+    } else {
+      card.appendChild(el("p", "empty", `No train or tram found to ${d.to} in the two hours after you leave.`));
+    }
+    (d.notes || []).forEach((note) => card.appendChild(el("p", "dnote", note)));
+    if (d.stay) card.appendChild(el("p", "stayline", `Staying ${d.stay}: places within about a ${d.walk_minutes}-minute walk.`));
+    if (d.few) {
+      // Little to see here: say so, and suggest somewhere with more in about the same time.
+      const box = el("div", "elsewhere");
+      box.appendChild(el("b", null, `There isn't much to see near ${d.to}.`));
+      if (d.elsewhere && d.elsewhere.length) {
+        box.appendChild(el("p", null, `More to see in about the same time from ${d.from}:`));
+        const ul = el("ul");
+        d.elsewhere.forEach((o) => {
+          const li = el("li");
+          const b = el("button", null, o.name);
+          b.type = "button";
+          b.setAttribute("aria-label", `Day out in ${o.name}: ${o.places} places, ${o.minutes} minutes away`);
+          b.addEventListener("click", () => { toBox.value = o.name; if (collapsed()) expand(); trip.requestSubmit(); });
+          li.append(b, el("span", null, `${o.places} places · ${o.minutes} min`));
+          ul.appendChild(li);
+        });
+        box.appendChild(ul);
+      }
+      card.appendChild(box);
+    }
+    let n = 0;
+    if (!d.groups.length) {
+      card.appendChild(el("p", "empty", `OpenStreetMap doesn't list museums, parks or other places to visit within a short walk of ${d.to}.`));
+    }
+    d.groups.forEach((g) => {
+      card.appendChild(el("h3", null, g.title));
+      const ul = el("ul");
+      g.items.forEach((p) => {
+        n += 1;
+        const li = el("li");
+        const num = el("span", "num", String(n));
+        num.style.background = CompassMap.groupColour(g.title);
+        num.setAttribute("aria-hidden", "true");
+        li.appendChild(num);
+        li.appendChild(el("span", "nm", p.name));
+        const wk = el("span", "wk", `${p.closer_to ? p.closer_walk : p.walk} min`);
+        wk.appendChild(el("small", null, p.closer_to ? `from ${p.closer_to}` : "walk"));
+        li.appendChild(wk);
+        li.appendChild(el("span", "ty", [p.kind, p.fee].filter(Boolean).join(" · ")));
+        if (p.hours) li.appendChild(el("span", "note", capital(p.hours)));
+        ul.appendChild(li);
+      });
+      card.appendChild(ul);
+    });
+    if (d.further && d.further.length) {
+      const sec = el("div", "further");
+      sec.appendChild(el("h3", null, "Further afield"));
+      sec.appendChild(el("p", null, "A longer walk, or a local bus (Compass doesn't plan buses)."));
+      const ul = el("ul");
+      d.further.forEach((p) => {
+        n += 1;
+        const li = el("li");
+        const num = el("span", "num far", String(n));
+        num.setAttribute("aria-hidden", "true");
+        li.appendChild(num);
+        li.appendChild(el("span", "nm", p.name));
+        const wk = el("span", "wk", `${p.km} km`);
+        wk.appendChild(el("small", null, "straight line"));
+        li.appendChild(wk);
+        li.appendChild(el("span", "ty", [p.kind, p.fee].filter(Boolean).join(" · ")));
+        if (p.hours) li.appendChild(el("span", "note", capital(p.hours)));
+        ul.appendChild(li);
+      });
+      sec.appendChild(ul);
+      card.appendChild(sec);
+    }
+    if (d.one_stop_on && d.one_stop_on.length) {
+      // A full day has time for a second stop: a short train ride on, with its best places.
+      const sec = el("div", "further hops");
+      sec.appendChild(el("h3", null, "One stop on"));
+      sec.appendChild(el("p", null, "A short train ride, for the afternoon."));
+      const ul = el("ul");
+      d.one_stop_on.forEach((h) => {
+        const li = el("li");
+        const b = el("button", "nm hop", h.name);
+        b.type = "button";
+        b.setAttribute("aria-label", `Day out in ${h.name}: ${h.minutes} minutes on by train`);
+        b.addEventListener("click", () => { toBox.value = h.name; if (collapsed()) expand(); trip.requestSubmit(); });
+        li.appendChild(el("span", "num far", "→"));
+        li.appendChild(b);
+        const wk = el("span", "wk", `${h.minutes} min`);
+        wk.appendChild(el("small", null, "by train"));
+        li.appendChild(wk);
+        li.appendChild(el("span", "ty", `${h.top.join(", ")}${h.places > h.top.length ? ` and ${h.places - h.top.length} more` : ""}`));
+        ul.appendChild(li);
+      });
+      sec.appendChild(ul);
+      card.appendChild(sec);
+    }
+    if (d.home && d.home.trips.length) {
+      const home = el("div", "home");
+      home.appendChild(el("b", null, `Getting home, after ${d.home.after}${d.stay ? ` (${d.stay} there)` : ""}`));
+      home.appendChild(document.createTextNode(d.home.trips.map((t) =>
+        `${clock12(t.departs)} → ${clock12(t.arrives)}`).join(", ") + ` (${tripWords(d.home.trips[0])})`));
+      card.appendChild(home);
+    }
+    // OpenStreetMap's licence asks for a credit wherever its places are shown: in the
+    // map's corner on wide screens, here on phones (where the map is closed).
+    card.appendChild(el("p", "osm-credit", d.credit || "© OpenStreetMap contributors"));
+    CompassMap.dayout(d);
+    return card;
+  }
+
+  if (window.CompassMap) CompassMap.init(mapEl, (station) => planTo(station.name));
 
   // Grow with the text up to six lines; only then show a scrollbar.
   function resize() {

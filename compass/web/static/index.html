@@ -8,12 +8,13 @@
   <link rel="preload" href="/fonts/atkinson-hyperlegible-next-latin-400-normal.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="icon" href="/favicon.svg" type="image/svg+xml">
   <link rel="stylesheet" href="/style.css">
+  <script src="/map.js" defer></script>
   <script src="/app.js" defer></script>
 </head>
 <body>
   <a class="skip" href="#from">Skip to the trip boxes</a>
   <header class="masthead">
-    <h1>Compass</h1>
+    <h1><svg viewBox="0 0 40 40" class="brand" aria-hidden="true"><circle cx="20" cy="20" r="17.5" fill="#FAFAF7" stroke="#23292F" stroke-width="3"/><path d="M20 5.5v3M20 31.5v3M5.5 20h3M31.5 20h3" stroke="#23292F" stroke-width="2" stroke-linecap="round"/><g transform="rotate(35 20 20)"><path d="M20 7.5l5 12.5h-10z" fill="#F2C230" stroke="#23292F" stroke-width="1.6" stroke-linejoin="round"/><path d="M20 32.5l5-12.5h-10z" fill="#23292F"/></g><circle cx="20" cy="20" r="2.2" fill="#FAFAF7" stroke="#23292F" stroke-width="1.4"/></svg>Compass</h1>
     <p class="lede">Metro and V/Line trains and Melbourne trams, from any suburb in Victoria. Ask in your own words.</p>
   </header>
 
@@ -21,21 +22,28 @@
     <section class="welcome" id="welcome">
       <p>Try one of these, or type your own:</p>
       <ul class="examples">
-        <li><button type="button" data-ask="I live in Deer Park. How do I get to Richmond by 9 tomorrow?">I live in Deer Park. How do I get to Richmond by 9 tomorrow?</button></li>
-        <li><button type="button" data-ask="Next trams from RMIT University">Next trams from RMIT University</button></li>
-        <li><button type="button" data-ask="Box Hill to RMIT University tomorrow at 8am">Box Hill to RMIT University tomorrow at 8am</button></li>
-        <li><button type="button" data-ask="Is the Frankston line running normally?">Is the Frankston line running normally?</button></li>
+        <li><button type="button" data-ask="I live in Deer Park. How do I get to Richmond by 9 tomorrow?"><span class="ex-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M4 20V10l8-6 8 6v10h-5v-6H9v6z"/></svg></span>I live in Deer Park. How do I get to Richmond by 9 tomorrow?</button></li>
+        <li><button type="button" data-ask="Next trams from RMIT University"><span class="ex-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M8 3h8M12 3v3M7 6h10a2 2 0 0 1 2 2v7a3 3 0 0 1-3 3H8a3 3 0 0 1-3-3V8a2 2 0 0 1 2-2zM5 12h14M9 21l1-3M15 21l-1-3"/></svg></span>Next trams from RMIT University</button></li>
+        <li><button type="button" data-ask="Box Hill to RMIT University tomorrow at 8am"><span class="ex-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/><path d="M12 7v5l3 2"/></svg></span>Box Hill to RMIT University tomorrow at 8am</button></li>
+        <li><button type="button" data-ask="Is the Frankston line running normally?"><span class="ex-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M3 12h4l2-5 4 10 2-5h6"/></svg></span>Is the Frankston line running normally?</button></li>
       </ul>
     </section>
   </main>
 
   <footer class="platform">
+    <button type="button" id="grab" class="grab" aria-expanded="true" aria-controls="trip"
+            aria-label="Fold the trip boxes (or drag down)"><span></span></button>
     <div class="here-row" id="here-row">
       <button type="button" id="here" class="here" aria-pressed="false">
         <svg viewBox="0 0 24 24" aria-hidden="true" class="pin"><path d="M12 21s-6.5-6.1-6.5-11.2A6.5 6.5 0 0 1 18.5 9.8C18.5 14.9 12 21 12 21z"/><circle cx="12" cy="9.8" r="2.4"/></svg>
         <span id="here-label">Use my location</span>
       </button>
       <span id="here-note" class="here-note" role="status"></span>
+      <div class="modes" role="group" aria-label="What would you like to do?">
+        <button type="button" data-mode="go" aria-pressed="true"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14M13 6l6 6-6 6"/></svg>Get there</button>
+        <button type="button" data-mode="explore" aria-pressed="false"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8.5"/><path d="M15.5 8.5l-2 5-5 2 2-5z"/></svg>Explore</button>
+        <button type="button" data-mode="dayout" aria-pressed="false"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2.5M12 19.5V22M2 12h2.5M19.5 12H22M4.9 4.9l1.8 1.8M17.3 17.3l1.8 1.8M4.9 19.1l1.8-1.8M17.3 6.7l1.8-1.8"/></svg>Day out</button>
+      </div>
     </div>
     <form id="trip" class="trip" autocomplete="off">
       <ul id="suggestions" class="suggestions" role="listbox" aria-label="Places" hidden></ul>
@@ -81,6 +89,19 @@
             <option value="today">Today</option>
             <option value="tomorrow">Tomorrow</option>
           </select>
+          <label for="date" class="visually-hidden">Day</label>
+          <select id="date" hidden></select>
+          <label for="stay" class="visually-hidden">How long you're staying</label>
+          <select id="stay" hidden>
+            <option value="2h">For 2 hours</option>
+            <option value="half" selected>For half a day</option>
+            <option value="full">For a full day</option>
+          </select>
+          <span id="within" class="within" hidden>
+            <label for="limit">Within</label>
+            <input id="limit" type="range" min="10" max="90" step="5" value="30" aria-describedby="limit-value">
+            <output id="limit-value" for="limit">30 min</output>
+          </span>
         </div>
       </div>
       <p id="trip-note" class="trip-note" role="status"></p>
@@ -92,5 +113,33 @@
       </div>
     </form>
   </footer>
+
+  <aside id="map" class="mapside" aria-label="Network map">
+    <header>
+      <div>
+        <h2 id="map-title">Melbourne's trains and trams</h2>
+        <p id="map-sub"></p>
+      </div>
+      <button type="button" id="map-close" class="map-close" aria-label="Close the map">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg>
+      </button>
+    </header>
+    <div class="map-stage">
+      <svg class="net" role="img" aria-label="Map of the train and tram network. The details are in the chat."></svg>
+      <div class="zoombar">
+        <button type="button" data-zoom="in" aria-label="Zoom in"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg></button>
+        <button type="button" data-zoom="out" aria-label="Zoom out"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14"/></svg></button>
+        <button type="button" data-zoom="fit" aria-label="Fit to what's shown"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/></svg></button>
+      </div>
+      <div class="map-pop" role="status" hidden></div>
+      <p class="map-credit" id="map-credit" hidden>© OpenStreetMap contributors</p>
+    </div>
+    <div class="legend"></div>
+  </aside>
+  <button type="button" id="latest" class="latest" hidden>
+    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M6 13l6 6 6-6"/></svg>Latest answer
+  </button>
+  <div id="divider" class="divider" role="separator" aria-orientation="vertical" tabindex="0"
+       aria-label="Drag, or use the arrow keys, to share the screen between the chat and the map"><span></span></div>
 </body>
 </html>

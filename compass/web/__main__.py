@@ -21,7 +21,17 @@ def main(argv=None):
         print("No timetable yet. Build it first: python -m compass.build D:\\gtfs")
         return 1
     tools, llm, notes = build_parts(use_ai=not args.no_ai)
-    app = App(tools, llm, line_colours(tools.tt), notes, key=line_key(tools.tt))
+    from ..agent.tools import Tools
+    from ..pois import Places, pois_path
+    from ..timetable import Timetable
+    # A second timetable connection for the map, Explore and Day out (timetable times
+    # only), so they never wait behind a question the AI is answering.
+    map_tools = Tools(Timetable(timetable_path()), suburbs=tools.suburbs, now=tools.now)
+    places = Places(pois_path()) if pois_path().exists() else None
+    if places is None:
+        notes.append("no Day out places yet: python -m compass.pois download")
+    app = App(tools, llm, line_colours(tools.tt), notes, key=line_key(tools.tt),
+              map_tools=map_tools, places=places)
     httpd = serve(app, args.host, args.port)
     for note in notes:
         print(f"Note: {note}")

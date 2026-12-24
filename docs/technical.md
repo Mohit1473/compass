@@ -64,6 +64,17 @@ python -m compass.places download
 python -m compass.places "Point Cook"          # nearest stations
 ```
 
+**Day out places** (museums, beaches, parks, markets and more near every stop, from
+OpenStreetMap): saved in the repository as `compass/pois.tsv`. Refresh it with the
+timetable, by hand: it's one request to the public Overpass API, which is meant for
+people rather than automated builds (it waits and tries again when the server is busy):
+
+```
+python -m compass.pois download
+python -m compass.pois "Williamstown"          # what's a short walk from a station
+git add compass/pois.tsv                       # commit it with the code
+```
+
 **Chat with Compass** (Phase 3): save a free Groq key (console.groq.com, no card) with
 `python -m compass.setkey groq` and, as a backup, a free Gemini key (Google AI Studio)
 with `python -m compass.setkey gemini`. Then:
@@ -257,6 +268,64 @@ python -m compass.web            # then open http://localhost:8000
   is the station, and tram stop numbers are left off. It reads names already in memory,
   never the database or the AI, so suggestions take a few milliseconds and never wait
   behind a question being answered; each visitor may look up 400 times in 10 minutes.
+- **The network map.** On a wide screen the chat takes the left of the page and a map
+  of every train line and tram route fills the rest; on a phone it opens from an
+  answer's "Show on map". A handle between them shares the width (drag it, or focus
+  it and use the arrow keys; a double-click resets it). The chat keeps 25 to 60% of the
+  width, and the choice is remembered in that browser only (localStorage). After every
+  answer, Explore and Day out included, the bottom panel folds to one line, so it never
+  covers the answer; Explore's answer has its own "Within" slider for that. A handle on
+  the panel's yellow edge folds or opens it whenever you like (tap, drag down or up, or
+  the arrow keys), and a "Latest answer" button appears when the newest question is
+  scrolled out of sight. When no station is reached in time, Explore says when the first
+  train leaves instead of "0 stations". On short
+  screens (a laptop at 125%) the heading is smaller, so the chat starts higher. It's drawn from the timetable, not map tiles: when the
+  timetable is built, each line's stretches between neighbouring stops are saved
+  (`segments`, one pass in trip order, about 5 seconds), and `GET /api/network` sends
+  them with the stations (about 190 KB, once per visit). Express trains' stretches
+  past stations they don't stop at are left off (`neighbours_only`: a stretch is
+  dropped when the line also runs through the stations in between, at most 1.25
+  times as far), so Box Hill doesn't connect straight to East Richmond. It zooms
+  with +/− and Fit, the scroll wheel, a drag or a pinch; station names appear when
+  zoomed in, tram stops when closer still. A planned trip is drawn along its line.
+- **Explore: everywhere you can go.** From one place and a time, `POST /api/explore`
+  finds how soon every train station can be reached, in one pass over the trains
+  leaving in the next 90 minutes (a connection scan, about 0.3 seconds), with the
+  planner's change times: 2 minutes, 5 between Metro and V/Line, none when the same
+  train carries on under a new number. The minutes count from the time chosen, the wait
+  included, and match the trip planner's earliest arrival. The page then colours the
+  map in 15-minute bands, and the "Within" slider only recolours it, without asking
+  again. Tapping a station (on the map or in the list) plans that trip in Get there.
+  A start at a tram stop or suburb uses the nearest train station within a walk.
+- **Day out: a place to spend the day.** `POST /api/dayout` plans the trip there, lists
+  OpenStreetMap's named places a walk from where you arrive (or from a station nearby,
+  saying which is closer), and the trains home. How long you're staying sets the walk
+  and the list: 2 hours, about 12 minutes' walk and up to 6 places; half a day, 20
+  minutes and 9 (the default); a full day, 30 minutes and 12, with up to 3 parks; and
+  the trains home are after that time. When there's little to see (fewer than three
+  sights, not counting plain parks), it says so and suggests up to three stations with
+  more, reached from the same start in about the same time (one per area, so the city
+  counts once). A full day also suggests "One stop on": up to two stations a train ride
+  of 15 minutes or less further, with their best places (Deer Park: Sunshine, 9 minutes,
+  for Village Cinemas, the pool and the library). Places are grouped by the water, things
+  to see, museums and galleries, things to do (cinemas, theatres, pools, bowling,
+  libraries, playgrounds), parks and gardens, shopping and markets (shopping centres
+  too), and food and drink (cafés and restaurants: two, three or four by stay). Cafés,
+  restaurants and playgrounds are saved only within 1.1 km of a stop, and like plain
+  parks they don't count as a reason for a day out on their own (at most four of each; the many small "... Reserve"
+  parks, nearly half of all those saved, only when there's no other park). "Further
+  afield" (half and full days) adds up to four sights beyond the walk, up to 4 km away (Sovereign Hill,
+  a botanic garden), museums, zoos and botanic gardens first, with the straight-line
+  distance only: they're a longer walk or a local bus, which Compass doesn't plan.
+  Sights are saved up to 4 km from a stop for this; plain parks up to 2.2 km. For a suburb it goes to the station near its centre, else the
+  tram stop there (St Kilda). Only facts from the map are shown: the kind of place,
+  whether it charges entry, and opening hours when they're in a simple form read for
+  certain (days, times, "the 2nd Sunday"); anything else (public holidays, months,
+  sunrise) gives no hours rather than a guess. A market on one Sunday of the month
+  says so ("open the 2nd Sunday of the month, 9 am–2 pm"). The OpenStreetMap credit is
+  in the map's corner (and at the end of the answer on phones, where the map is closed). Explore and Day out use a second
+  timetable connection, so they never wait behind a question the AI is answering, and
+  each visitor may run 40 in 10 minutes.
 - **Live trams.** Yarra Trams' trip updates have no delay field (since 2025), so delays
   are worked out as predicted minus timetabled time, after mapping the live trip to its
   stored copy. The tram feeds refresh every 60 seconds and share the 24-calls-a-minute
@@ -277,7 +346,8 @@ low-vision readers. CI runs the tests, Bandit static analysis and pip-audit on e
 
 Timetable and live data: Transport Victoria, under Creative Commons Attribution 4.0.
 Suburb centres: Australian Bureau of Statistics, ASGS Edition 3 Suburbs and Localities
-(2021), under CC BY 4.0. Fonts: Atkinson Hyperlegible, SIL Open Font License. Code:
+(2021), under CC BY 4.0. Day out places: © OpenStreetMap contributors, under the Open
+Database Licence (ODbL); `compass/pois.tsv` is a derived extract under the same licence. Fonts: Atkinson Hyperlegible, SIL Open Font License. Code:
 Apache License 2.0.
 
 ## Design notes

@@ -28,7 +28,8 @@ the first visit after a quiet spell takes about a minute while the server wakes 
 3. **The tools answer from data.** The PTV timetable for Metro, V/Line and trams (about
    320 train stations and 990 tram stops, the next six weeks), about 1,800 short walking
    links between stops and stations, Transport Victoria's live GTFS Realtime feeds, a delay history Compass
-   collects itself, and the ABS list of every Victorian suburb.
+   collects itself, the ABS list of every Victorian suburb, and OpenStreetMap's places
+   to visit near each stop.
 4. **Guards check the reply.** Every number must appear in that turn's tool results,
    and claims such as "stay on the same train" must be backed by the data. A reply that
    fails gets one retry; if it fails again, Compass writes the answer from the data itself.
@@ -63,6 +64,12 @@ flowchart LR
 - **"Use my location", privately.** Tap the button and Compass starts from your
   nearest station or tram stop, walk included. The location is never logged, never
   sent to the AI, and forgotten when you close the tab.
+- **A map of the whole network.** Every train line and tram route, drawn from the
+  timetable. **Explore** colours every station you can reach from yours in 15, 30, 45
+  or 60 minutes, with a slider to change it. **Day out** plans the trip to a place and
+  lists what's a short walk from the station for 2 hours, half a day or a full day
+  (museums, beaches, cinemas, shopping centres, cafés, from OpenStreetMap), a stop
+  further on for a full day, and the trains home.
 - **Live, and honest about it.** Live delays come from Transport Victoria's feeds, and
   a trip that won't work today (a cancellation, a change you'd miss) is left out.
 - **Works when the AI doesn't.** Groq answers first, Gemini if Groq is busy, and
@@ -115,6 +122,11 @@ Compass helps people decide how to travel; it never books or changes anything.
 - **Guards check numbers and two kinds of claim, not every word.** In one test the model
   picked the right train but left out its arrival time; that's scored as a failure.
 - **Suburb distances are straight lines** from the ABS centre of each suburb, labelled as such.
+- **Day out's places are OpenStreetMap's.** What's listed, and its opening hours, are only
+  as complete and current as the map; hours are shown only when they're in a simple form,
+  and the places file is refreshed by hand with the timetable.
+- **Explore covers trains.** It colours train stations (not tram stops) and looks 90
+  minutes ahead.
 - **The timetable is a download.** It covers the next six weeks and should be rebuilt
   weekly, when PTV publishes a new download; live
   trains on newer versions are matched by line, pattern and train number (116 of 119 on

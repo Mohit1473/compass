@@ -27,6 +27,11 @@ import threading
 import time
 from collections import OrderedDict, deque
 from dataclasses import dataclass
+from datetime import date, datetime, timedelta
+from datetime import time as dtime
+
+from ..config import TZ
+from ..timetable import metres_between
 
 SESSION_MINUTES = 30
 MAX_SESSIONS = 300
@@ -36,6 +41,10 @@ AI_PER_MINUTE = 2              # questions the AI answers per minute, all visito
 SUGGEST_PER_VISITOR = 400      # search-box lookups (one per pause in typing)...
 SUGGEST_WINDOW = 10 * 60       # ...per 10 minutes
 SUGGESTIONS = 6
+MAP_PER_VISITOR = 40           # Explore and Day out searches...
+MAP_WINDOW = 10 * 60           # ...per 10 minutes
+MAP_DAYS = 7                   # how far ahead Explore and Day out look (today included)
+FIRST_TRAIN_MINUTES = 180      # Explore says when the first train leaves, within 3 hours
 MAX_BODY = 4096                # bytes in a request
 SESSION_ID = re.compile(r"^[A-Za-z0-9_-]{16,64}$")
 
@@ -232,9 +241,17 @@ class Reply:
 class App:
     """The web app without HTTP, so it can be tested directly."""
 
-    def __init__(self, tools, llm, colours=None, notes=(), clock=time.monotonic, key=None):
+    def __init__(self, tools, llm, colours=None, notes=(), clock=time.monotonic, key=None,
+                 map_tools=None, places=None):
         from ..agent.core import Agent
         self.tools, self.llm, self.notes = tools, llm, list(notes)
+        # Explore and Day out use their own timetable connection (map_tools), so they
+        # never wait behind a question the AI is answering. places: pois.Places, or None.
+        self.map_tools = map_tools or tools
+        self.places_osm = places
+        self.map_lock = threading.Lock() if map_tools is not None else None
+        self.maps = Limiter(MAP_PER_VISITOR, MAP_WINDOW, clock=clock)
+        self._network = None
         self.colours = colours or {}
         self.key = key or []
         self.sessions = Sessions(lambda: Agent(tools, llm, budget=AI_BUDGET), clock=clock)
@@ -244,6 +261,8 @@ class App:
         # One question at a time: the timetable's database connection is shared, and a
         # demo's traffic fits easily (Groq answers in a second or two).
         self.lock = threading.Lock()
+        if self.map_lock is None:
+            self.map_lock = self.lock
 
     def health(self):
         return Reply(200, {"ok": True, "ai": self.llm is not None,
@@ -283,6 +302,291 @@ class App:
             if len(places) == SUGGESTIONS:
                 break
         return Reply(200, {"places": places})
+
+    # -- the map, Explore and Day out
+    def network(self):
+        """The network map: lines (with colours), stations and the stretches of line
+        between them, as indexes into those lists. Worked out once, then kept."""
+        if self._network is None:
+            with self.map_lock:
+                stations, segs = self.map_tools.tt.network()
+                placed = [st for st in stations if st.lat is not None]
+                segs = neighbours_only(segs, {st.station_id: (st.lat, st.lon) for st in placed})
+                index = {st.station_id: i for i, st in enumerate(placed)}
+                lines, line_index, out = [], {}, []
+                for line, network, a, b in segs:
+                    if a not in index or b not in index:
+                        continue
+                    if line not in line_index:
+                        line_index[line] = len(lines)
+                        lines.append({"line": line, "network": network,
+                                      "colour": self.colours.get(line, "#8A9096")})
+                    out.append([line_index[line], index[a], index[b]])
+                self._network = {
+                    "stations": [{"id": st.station_id,
+                                  "name": re.sub(r" #[A-Za-z]?\d+[A-Za-z]?$", "", st.name),
+                                  "lat": round(st.lat, 5), "lon": round(st.lon, 5),
+                                  "mode": st.mode} for st in placed],
+                    "lines": lines, "segments": out}
+        return Reply(200, self._network)
+
+    def _map_request(self, visitor, payload):
+        """(tools, start datetime, error Reply or None) for an Explore or Day out request:
+        payload {"time": "HH:MM" or "", "date": "YYYY-MM-DD" or ""}."""
+        if not isinstance(payload, dict):
+            return None, None, Reply(400, {"error": "Send JSON."})
+        if not self.maps.allow(visitor):
+            return None, None, Reply(429, {"error": "That's a lot of searches in a few "
+                                                    "minutes. Try again shortly."})
+        tools = self.map_tools
+        now = tools.now()
+        when_time, when_date = payload.get("time") or "", payload.get("date") or ""
+        if not isinstance(when_time, str) or not isinstance(when_date, str):
+            return None, None, Reply(400, {"error": "Choose a time and day."})
+        try:
+            day = date.fromisoformat(when_date) if when_date else now.date()
+        except ValueError:
+            return None, None, Reply(400, {"error": "Choose a day from the list."})
+        if not 0 <= (day - now.date()).days < MAP_DAYS:
+            return None, None, Reply(400, {"error": "Choose a day in the next week."})
+        m = re.fullmatch(r"([01]\d|2[0-3]):([0-5]\d)", when_time)
+        if when_time and not m:
+            return None, None, Reply(400, {"error": "Choose a time from the list."})
+        if m:
+            start = datetime.combine(day, dtime(int(m[1]), int(m[2])), tzinfo=TZ)
+        else:
+            start = now if day == now.date() else datetime.combine(day, dtime(9, 0), tzinfo=TZ)
+        if start < now - timedelta(minutes=1):
+            return None, None, Reply(400, {"error": "That time has passed: choose a later "
+                                                    "one, or another day."})
+        if not tools.tt.covers(day):
+            return None, None, Reply(400, {"error": "That day is outside the timetable "
+                                                    "Compass has."})
+        return tools, start, None
+
+    @staticmethod
+    def _place_text(payload, key):
+        """What a From or To box says: a place name, or the visitor's own location
+        (sent with this request only, rounded, never kept or logged)."""
+        text = payload.get(key)
+        if not isinstance(text, str) or not text.strip() or len(text) > 60:
+            return None
+        if text.strip().lower() in ("your location", "my location"):
+            where = visitor_location(payload.get("location"))
+            if not isinstance(where, tuple):
+                return None
+            return f"@{where[0]},{where[1]}"
+        return text.strip()
+
+    @staticmethod
+    def _arrive_at(tools, text, notes):
+        """Where a day out arrives: the station or stop named, or for a suburb, the
+        train station near its centre, else the tram stop there (St Kilda), else the
+        nearest station (with a note saying so)."""
+        matches = tools.tt.find_station(text)
+        if (matches and matches[0][1] >= 0.86) or tools.suburbs is None:
+            return tools._station(text, notes)
+        found = tools.suburbs.find(text)
+        if not found:
+            return tools._station(text, notes)
+        suburb, _, lat, lon = found[0]
+        for mode in ("train", "tram"):
+            near = min(((metres_between(lat, lon, s.lat, s.lon), s) for s in tools.tt.stations
+                        if s.mode == mode and s.lat), key=lambda x: x[0], default=None)
+            if near and near[0] <= SUBURB_STOP_METRES:
+                if _plain(near[1].name).lower() != suburb.lower():
+                    kind = "station" if mode == "train" else "tram stop"
+                    notes.append(_sentence(f"For {suburb}, this goes to "
+                                           f"{_plain(near[1].name)} {kind}, near "
+                                           "its centre"))
+                return near[1]
+        return tools._station(text, notes)
+
+    def _one_stop_on(self, tools, here, arrive, skip, minutes=15, most=2):
+        """For a full day: stations a short train ride on from where you arrive with
+        things to do a short walk away: [{name, minutes, places, top: [names]}]."""
+        if here.mode != "train" or arrive is None:
+            return []
+        found = []
+        for sid, reached in tools.tt.reach(here.station_id, arrive, minutes).items():
+            s = tools.tt.station(sid)
+            if s.mode != "train" or not s.lat or any(
+                    metres_between(s.lat, s.lon, k.lat, k.lon) <= 1500 for k in skip):
+                continue
+            top, count = self.places_osm.highlights(s.lat, s.lon, 800)
+            if count >= 2:
+                found.append((count, round((reached - arrive).total_seconds() / 60), s, top))
+        found.sort(key=lambda f: (-f[0], f[1]))
+        picked = []
+        for count, mins, s, top in found:
+            if any(metres_between(s.lat, s.lon, p[2].lat, p[2].lon) <= 1500 for p in picked):
+                continue
+            picked.append((count, mins, s, top))
+            if len(picked) == most:
+                break
+        return [{"name": s.name, "minutes": m, "places": c, "top": t} for c, m, s, t in picked]
+
+    def _better_days_out(self, tools, origin, start, here, plan, go, most=3):
+        """When there's little to see at `here`: other stations with more, reached from
+        the start in about the same time (the trip there + 15 min, at least 60), one per
+        area (stations within 1.5 km count as one place: the city is one, not five).
+        [{name, minutes, places}], most places first."""
+        try:
+            o = tools._station(origin, [])
+        except Exception:                          # an origin it can't use: no ideas
+            return []
+        if o.mode != "train":
+            near = next((sid for sid, _ in tools.tt._end_walks(o.station_id)
+                         if tools.tt.station_mode(sid) == "train"), None)
+            o = tools.tt.station(near) if near else None
+        if o is None:
+            return []
+        limit = max(60, int(str(go["duration"]).split()[0]) + 15)
+        reached = tools.tt.reach(o.station_id, start, limit)
+        found = []
+        for sid, arrives in reached.items():
+            s = tools.tt.station(sid)
+            if s.station_id == here.station_id or not s.lat:
+                continue
+            n = self.places_osm.worth_seeing(s.lat, s.lon, plan["metres"])
+            if n >= 5:
+                found.append((n, round((arrives - start).total_seconds() / 60), s))
+        found.sort(key=lambda f: (-f[0], f[1]))
+        picked = []
+        for n, minutes, s in found:
+            if any(metres_between(s.lat, s.lon, p[2].lat, p[2].lon) <= 1500 for p in picked):
+                continue
+            picked.append((n, minutes, s))
+            if len(picked) == most:
+                break
+        return [{"name": s.name, "minutes": m, "places": n} for n, m, s in picked]
+
+    def explore(self, visitor, payload):
+        """Every train station you can reach within 90 minutes, from a start and a time:
+        {"from", "from_id", "leaves", "date", "minutes": {station id: minutes}, notes}."""
+        from ..agent.tools import ToolError
+        tools, start, error = self._map_request(visitor, payload)
+        if error:
+            return error
+        origin = self._place_text(payload, "from")
+        if origin is None:
+            return Reply(400, {"error": "Fill in From: a station, stop or suburb, or tap "
+                                        "\"Use my location\"."})
+        notes = []
+        with self.map_lock:
+            try:
+                o = tools._station(origin, notes)
+            except ToolError as e:
+                return Reply(400, {"error": _sentence(str(e))})
+            walk = 0
+            if o.mode != "train":
+                station = next(((sid, secs) for sid, secs in tools.tt._end_walks(o.station_id)
+                                if tools.tt.station_mode(sid) == "train"), None)
+                if station is None:
+                    return Reply(400, {"error": f"Explore starts from a train station, and "
+                                                f"there isn't one a short walk from {o.name}. "
+                                                "Try the nearest station."})
+                walk = station[1]
+                stop, o = o, tools.tt.station(station[0])
+                notes.append(f"Starts with a {max(1, round(walk / 60))} min walk from "
+                             f"{stop.name} to {o.name} station.")
+            leaves = start + timedelta(seconds=walk)
+            reached = tools.tt.reach(o.station_id, leaves, tools.tt.REACH_MAX_MINUTES)
+            # For "no station within 30 minutes": when the first train leaves.
+            first = tools.tt.departures(o.station_id, leaves, limit=1,
+                                        window_minutes=FIRST_TRAIN_MINUTES)
+        mins = {sid: round((t - start).total_seconds() / 60) for sid, t in reached.items()}
+        named = sorted(({"id": sid, "name": tools.tt.station(sid).name, "minutes": m}
+                        for sid, m in mins.items()), key=lambda x: (x["minutes"], x["name"]))
+        return Reply(200, {"from": o.name, "from_id": o.station_id,
+                           "leaves": _clock(start), "date": _day(start),
+                           "minutes": mins, "stations": named,
+                           "first_train": ({"departs": _clock(first[0].departs),
+                                            "minutes": round((first[0].departs - start)
+                                                             .total_seconds() / 60)}
+                                           if first else None),
+                           "notes": [_sentence(n) for n in notes],
+                           "how": "Minutes from the time you leave to arriving, counting the "
+                                  "wait for the first train and 2 minutes for each change "
+                                  "(5 between Metro and V/Line), from the timetable."})
+
+    def dayout(self, visitor, payload):
+        """A day out at a place: the trip there, places a short walk away (from
+        OpenStreetMap) and trains home."""
+        from ..agent.tools import ToolError
+        tools, start, error = self._map_request(visitor, payload)
+        if error:
+            return error
+        origin, place = self._place_text(payload, "from"), self._place_text(payload, "to")
+        if origin is None:
+            return Reply(400, {"error": "Fill in From: a station, stop or suburb, or tap "
+                                        "\"Use my location\"."})
+        if place is None or place.startswith("@"):
+            return Reply(400, {"error": "Fill in To: the place you'd like to spend the day."})
+        if self.places_osm is None:
+            return Reply(503, {"error": "Day out's list of places isn't installed yet "
+                                        "(python -m compass.pois download)."})
+        from ..pois import FEW, STAYS
+        stay = payload.get("stay") or "half"
+        if stay not in STAYS:
+            return Reply(400, {"error": "Choose how long you're staying from the list."})
+        plan = STAYS[stay]
+        notes = []
+        with self.map_lock:
+            try:
+                d = self._arrive_at(tools, place, notes)
+                there = tools.plan_trip(origin, d.name, start.strftime("%H:%M"),
+                                        start.date().isoformat())
+            except ToolError as e:
+                return Reply(400, {"error": _sentence(str(e))})
+            go = _trip_line(there["options"][0]) if there.get("options") else None
+            nearby = sorted(((metres_between(d.lat, d.lon, s.lat, s.lon), s)
+                             for s in tools.tt.stations
+                             if s.mode == "train" and s.station_id != d.station_id and s.lat),
+                            key=lambda x: x[0])
+            nearby = [s for m, s in nearby[:2] if m <= NEARBY_STATION_METRES]
+            groups = self.places_osm.day_out(d.lat, d.lon, start.date(),
+                                             [(s.name, s.lat, s.lon) for s in nearby], stay)
+            further = self.places_osm.further(d.lat, d.lon, start.date(),
+                                              {p["name"] for _, items in groups for p in items},
+                                              stay)
+            worth = self.places_osm.worth_seeing(d.lat, d.lon, plan["metres"])
+            others = (self._better_days_out(tools, origin, start, d, plan, go)
+                      if worth < FEW and go else [])
+            home, arrive = None, None
+            if go:
+                arrive = datetime.combine(start.date(), dtime(*map(int, go["arrives"].split(":"))),
+                                          tzinfo=TZ)
+                back = arrive + timedelta(hours=plan["hours"])
+                try:
+                    found = tools.plan_trip(d.name, origin, back.strftime("%H:%M"),
+                                            start.date().isoformat())
+                    home = {"after": _clock(back),
+                            "trips": [_trip_line(o) for o in found.get("options", [])[:3]]}
+                except ToolError:
+                    home = None
+            hops = (self._one_stop_on(tools, d, arrive, [d] + nearby)
+                    if go and stay == "full" else [])
+        for n in there.get("station_notes") or []:
+            if _sentence(n) not in notes:
+                notes.append(_sentence(n))
+        return Reply(200, {
+            "from": there.get("from"), "to": _plain(d.name), "place": place,
+            "date": _day(start),
+            "stop": {"name": _plain(d.name), "lat": d.lat, "lon": d.lon, "mode": d.mode},
+            "nearby": [{"name": s.name, "lat": s.lat, "lon": s.lon} for s in nearby],
+            "go": go, "home": home, "notes": notes,
+            "groups": [{"title": t, "items": items} for t, items in groups],
+            "further": further, "stay": plan["words"], "few": worth < FEW,
+            "walk_minutes": {"2h": 12, "half": 20, "full": 30}[stay],
+            "elsewhere": others, "one_stop_on": hops,
+            "credit": "© OpenStreetMap contributors",
+            "how": ["Places and opening hours are OpenStreetMap's (© OpenStreetMap "
+                    "contributors): check hours before you go, especially on public holidays.",
+                    "Walk times are Compass's estimate: the straight line × 1.3, at "
+                    "walking pace.",
+                    "Further afield: sights up to 4 km away, a longer walk or a local bus "
+                    "(Compass doesn't plan buses), with the straight-line distance."]})
 
     def ask(self, visitor, payload):
         if not isinstance(payload, dict):
@@ -328,6 +632,90 @@ class App:
         if location_note:
             body["location_note"] = location_note
         return Reply(200, body)
+
+
+def neighbours_only(segs, where, detour=1.25):
+    """Drop the stretches an express or limited-stop train makes between stations that
+    aren't next to each other (Box Hill to East Richmond): when the line also runs
+    through the stations in between, at most `detour` times as far, the long stretch
+    is a shortcut, not track. Longest first, so each check uses the track that's left."""
+    by_line = {}
+    for seg in segs:
+        if seg[2] in where and seg[3] in where:
+            by_line.setdefault(seg[0], []).append(seg)
+    keep = []
+
+    def far(a, b):
+        return metres_between(*where[a], *where[b])
+
+    for edges in by_line.values():
+        graph = {}
+        for _, _, a, b in edges:
+            graph.setdefault(a, set()).add(b)
+            graph.setdefault(b, set()).add(a)
+        for seg in sorted(edges, key=lambda e: -far(e[2], e[3])):
+            a, b = seg[2], seg[3]
+            budget = far(a, b) * detour
+            graph[a].discard(b)
+            graph[b].discard(a)
+            # Is there another way along the line, not much longer? (shortest first)
+            best, todo, found = {a: 0.0}, [(0.0, a)], False
+            while todo and not found:
+                todo.sort()
+                d, at = todo.pop(0)
+                for nxt in graph[at]:
+                    nd = d + far(at, nxt)
+                    if nd > budget or nd >= best.get(nxt, budget + 1):
+                        continue
+                    if nxt == b:
+                        found = True
+                        break
+                    best[nxt] = nd
+                    todo.append((nd, nxt))
+            if found:
+                continue                      # a shortcut: leave it out
+            graph[a].add(b)
+            graph[b].add(a)
+            keep.append(seg)
+    return sorted(keep)
+
+
+NEARBY_STATION_METRES = 1600     # Day out: other stations this close are mentioned
+SUBURB_STOP_METRES = 800         # Day out to a suburb: a stop this near its centre
+
+
+def _plain(name):
+    """A stop's name without its stop number: 'Fitzroy St/Grey St #135' -> 'Fitzroy St/Grey St'."""
+    return re.sub(r" #[A-Za-z]?\d+[A-Za-z]?$", "", name or "")
+
+
+def _sentence(text):
+    text = (text or "").strip()
+    return text[:1].upper() + text[1:] + ("" if text.endswith((".", "?", "!")) else ".")
+
+
+def _clock(when):
+    """'8:03 am'."""
+    return when.strftime("%I:%M %p").lstrip("0").lower()
+
+
+def _day(when):
+    return f"{when.strftime('%A')} {when.day} {when.strftime('%B')}"
+
+
+def _trip_line(option):
+    """One trip in brief, from a plan_trip option."""
+    legs = option.get("legs") or []
+    changes = [leg["from"] for leg in legs[1:]]
+    out = {"departs": option["departs"], "arrives": option["arrives"],
+           "duration": option.get("duration"), "changes": option.get("changes", 0),
+           "change_at": changes, "line": legs[0].get("line") if legs else None}
+    if option.get("fare"):
+        out["fare"] = option["fare"]
+    for key in ("walk_first", "walk_last"):
+        if option.get(key):
+            out[key] = _sentence(option[key])
+    return out
 
 
 def _starts(name, text):

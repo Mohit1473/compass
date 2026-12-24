@@ -14,6 +14,7 @@ STATIC = Path(__file__).parent / "static"
 FILES = {
     "/": ("index.html", "text/html; charset=utf-8", "no-cache"),
     "/app.js": ("app.js", "text/javascript; charset=utf-8", "no-cache"),
+    "/map.js": ("map.js", "text/javascript; charset=utf-8", "no-cache"),
     "/style.css": ("style.css", "text/css; charset=utf-8", "no-cache"),
     "/favicon.svg": ("favicon.svg", "image/svg+xml", "public, max-age=604800"),
     "/streets.svg": ("streets.svg", "image/svg+xml", "public, max-age=604800"),
@@ -74,6 +75,9 @@ def make_handler(app, trust_proxy=False, frame_ancestors="'self'", quiet=False):
                 query = urllib.parse.parse_qs(self.path.partition("?")[2]).get("q", [""])[0]
                 reply = app.places(self._visitor(), query)
                 return self._json(reply.status, reply.body)
+            if path == "/api/network":
+                reply = app.network()
+                return self._json(reply.status, reply.body)
             if path in ("/api/health", "/api/lines"):
                 reply = app.health() if path == "/api/health" else app.lines()
                 return self._json(reply.status, reply.body)
@@ -86,7 +90,8 @@ def make_handler(app, trust_proxy=False, frame_ancestors="'self'", quiet=False):
         do_HEAD = do_GET
 
         def do_POST(self):
-            if self.path.split("?", 1)[0] != "/api/ask":
+            route = self.path.split("?", 1)[0]
+            if route not in ("/api/ask", "/api/explore", "/api/dayout"):
                 return self._json(404, {"error": "Not found."})
             if not self.headers.get("Content-Type", "").startswith("application/json"):
                 return self._json(415, {"error": "Send JSON."})
@@ -101,7 +106,9 @@ def make_handler(app, trust_proxy=False, frame_ancestors="'self'", quiet=False):
             except (UnicodeDecodeError, json.JSONDecodeError):
                 return self._json(400, {"error": "That isn't valid JSON."})
             try:
-                reply = app.ask(self._visitor(), payload)
+                handler = {"/api/ask": app.ask, "/api/explore": app.explore,
+                           "/api/dayout": app.dayout}[route]
+                reply = handler(self._visitor(), payload)
             except Exception:                         # never show internals to visitors
                 traceback.print_exc(limit=5, file=sys.stderr)
                 return self._json(500, {"error": "Something went wrong on our side. "
