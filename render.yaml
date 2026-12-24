@@ -1,6 +1,8 @@
 # Render Blueprint: deploys Compass from this repository as one free web service.
-# The build downloads PTV's timetable and the ABS suburb list; API keys are entered in
-# Render's dashboard when the Blueprint is created (sync: false), never stored here.
+# The build downloads PTV's timetable; the ABS suburb list and the Day out places are
+# saved in the repository (compass/suburbs.csv, compass/pois.tsv), so a build never
+# depends on those services being up. API keys are entered in Render's dashboard when
+# the Blueprint is created (sync: false), never stored here.
 services:
   - type: web
     name: compass
@@ -8,8 +10,7 @@ services:
     plan: free
     buildCommand: >-
       pip install -r requirements.txt &&
-      python -m compass.build --download &&
-      python -m compass.places download
+      python -m compass.build --download
     startCommand: python -m compass.web --host 0.0.0.0
     healthCheckPath: /api/health
     autoDeploy: true

@@ -152,11 +152,46 @@ class TestCommand(unittest.TestCase):
 
     def test_download_command(self):
         with mock.patch.object(places, "download", return_value=ROWS), \
-                mock.patch.object(places, "suburbs_path", return_value=TMP / "dl.csv"), \
+                mock.patch.object(places, "saved_path", return_value=TMP / "dl.csv"), \
                 redirect_stdout(io.StringIO()) as out:
             self.assertEqual(places.main(["download"]), 0)
         self.assertIn("Saved 5 suburbs", out.getvalue())
         self.assertIn("Australian Bureau of Statistics", out.getvalue())
+        self.assertTrue((TMP / "dl.csv").exists())
+
+    def test_busy_service_is_tried_again(self):
+        import urllib.error
+        calls, waits = [], []
+
+        class Reply(io.BytesIO):
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                return False
+
+        def fake(req, timeout):
+            calls.append(req.full_url)
+            if len(calls) < 3:
+                raise urllib.error.HTTPError(req.full_url, 503, "busy", {}, None)
+            return Reply(b'{"features": []}')
+        with mock.patch.object(places.urllib.request, "urlopen", fake):
+            self.assertEqual(places._http("https://example.test/q", sleep=waits.append,
+                                          say=lambda _: None), {"features": []})
+        self.assertEqual(waits, [10, 30])
+
+    def test_other_errors_are_not_retried(self):
+        import urllib.error
+
+        def fake(req, timeout):
+            raise urllib.error.HTTPError(req.full_url, 400, "bad", {}, None)
+        with mock.patch.object(places.urllib.request, "urlopen", fake), \
+                self.assertRaises(urllib.error.HTTPError):
+            places._http("https://example.test/q", sleep=lambda _: None, say=lambda _: None)
+
+    def test_the_saved_copy_is_used_without_a_local_one(self):
+        with mock.patch.object(places, "data_dir", return_value=TMP / "nowhere"):
+            self.assertEqual(places.suburbs_path(), places.saved_path())
 
 
 if __name__ == "__main__":

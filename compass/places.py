@@ -1,12 +1,14 @@
 """Suburbs: "I live in Point Cook" -> the nearest train stations.
 
-    python -m compass.places download        # once: every Victorian suburb, from the ABS
+    python -m compass.places download        # every Victorian suburb, from the ABS
     python -m compass.places "Point Cook"    # nearest stations to a suburb
 
 The suburb list is the Australian Bureau of Statistics' Suburbs and Localities
 (ASGS Edition 3, 2021): one centre point for every suburb and locality in Victoria.
-It is downloaded once (two requests) into data/suburbs.csv and then used offline,
-so nothing a user types is sent anywhere.
+It is downloaded once (two requests) and saved in the repository as
+compass/suburbs.csv, then used offline, so nothing a user types is sent anywhere and
+a server never depends on the ABS being up. A data/suburbs.csv, if there is one, is
+used instead.
 
 Distances are straight lines from the suburb's centre to each station, so they are
 given as "about N km away in a straight line", never as walking or driving distances.
@@ -18,10 +20,11 @@ import math
 import re
 import sys
 import time
+import urllib.error
 import urllib.parse
 import urllib.request
 
-from .config import data_dir
+from .config import ROOT, data_dir
 
 ABS_LAYER = ("https://geo.abs.gov.au/arcgis/rest/services/ASGS2021/SAL/MapServer/2/query")
 VICTORIA = "2"                       # ABS state code
@@ -32,8 +35,17 @@ SOURCE = ("Australian Bureau of Statistics, ASGS Edition 3 Suburbs and Localitie
 MIN_MATCH = 0.8                      # suburb names: stricter than stations, there are 3,000
 
 
+RETRY_WAITS = (10, 30, 60)    # seconds, when the ABS service is busy (HTTP 429 or 5xx)
+
+
 def suburbs_path():
-    return data_dir() / "suburbs.csv"
+    """Where the suburbs are read from: data/suburbs.csv if present, else the saved copy."""
+    local = data_dir() / "suburbs.csv"
+    return local if local.exists() else saved_path()
+
+
+def saved_path():
+    return ROOT / "compass" / "suburbs.csv"
 
 
 def split_name(sal_name):
@@ -45,10 +57,18 @@ def split_name(sal_name):
     return m[1].strip(), area
 
 
-def _http(url):
+def _http(url, sleep=time.sleep, say=print):
+    """GET a JSON page, waiting and trying again a few times when the service is busy."""
     req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
-    with urllib.request.urlopen(req, timeout=60) as resp:  # nosec B310  # reviewed
-        return json.loads(resp.read().decode("utf-8"))
+    for wait in RETRY_WAITS + (None,):
+        try:
+            with urllib.request.urlopen(req, timeout=60) as resp:  # nosec B310  # reviewed
+                return json.loads(resp.read().decode("utf-8"))
+        except urllib.error.HTTPError as e:
+            if wait is None or not (e.code == 429 or 500 <= e.code < 600):
+                raise
+            say(f"The ABS service is busy (HTTP {e.code}); trying again in {wait} s...")
+            sleep(wait)
 
 
 def download(fetch=None, sleep=time.sleep):
@@ -160,9 +180,9 @@ def main(argv=None):
     if argv[:1] == ["download"]:
         print("Downloading Victoria's suburbs from the Australian Bureau of Statistics...")
         rows = download()
-        path = save(rows)
+        path = save(rows, saved_path())
         print(f"Saved {len(rows):,} suburbs and localities to {path}")
-        print(f"Source: {SOURCE}")
+        print(f"Source: {SOURCE}\nCommit it with the code: git add compass/suburbs.csv")
         return 0
     if not argv:
         print(__doc__)

@@ -56,12 +56,15 @@ python -m compass.odds station "Flinders St" --line Belgrave --at 08:30
 python -m compass.odds backtest    # predict the last day from the days before
 ```
 
-**Suburbs** ("I live in Point Cook"): download every Victorian suburb once from the
-Australian Bureau of Statistics (two requests), then it works offline:
+**Suburbs** ("I live in Point Cook"): every Victorian suburb, from the Australian
+Bureau of Statistics, saved in the repository as `compass/suburbs.csv`, so it works
+offline and a server build never depends on the ABS being up. To refresh it (two
+requests; it waits and tries again when the service is busy):
 
 ```
 python -m compass.places download
 python -m compass.places "Point Cook"          # nearest stations
+git add compass/suburbs.csv                    # commit it with the code
 ```
 
 **Day out places** (museums, beaches, parks, markets and more near every stop, from

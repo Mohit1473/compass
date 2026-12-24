@@ -5,8 +5,9 @@
 Live at [compass-y753.onrender.com](https://compass-y753.onrender.com).
 
 Render deploys straight from this GitHub repository using [`render.yaml`](../render.yaml):
-the build downloads PTV's Metro and V/Line timetable and the ABS suburb list, and API keys
-are entered in Render's dashboard, never stored in the repository.
+the build downloads PTV's Metro, V/Line and tram timetable (the ABS suburb list and the Day
+out places are saved in the repository, so the build never waits on those services), and
+API keys are entered in Render's dashboard, never stored in the repository.
 
 1. Sign up at render.com with your GitHub account (the free Hobby workspace needs no card).
 2. **New → Blueprint**, connect the `compass` repository, and Render reads `render.yaml`.
