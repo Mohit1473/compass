@@ -17,16 +17,19 @@ class FareTable:
     last_day: date
     two_hour: float          # full-fare myki Money 2-hour fare, Zone 1+2
     daily: float             # full-fare weekday daily cap (also the regional cap)
+    weekend: float           # the same cap on Saturdays, Sundays and public holidays
     note: str = ""
 
 
 FARES = (
     # Half price for everyone, Monday 1 June 2026 until 1 January 2027.
-    FareTable(date(2026, 6, 1), date(2027, 1, 1), 2.85, 5.70,
+    FareTable(date(2026, 6, 1), date(2027, 1, 1), 2.85, 5.70, 4.00,
               "half price until 1 January 2027"),
-    FareTable(date(2026, 1, 1), date(2026, 5, 31), 5.70, 11.40),
+    FareTable(date(2026, 1, 1), date(2026, 5, 31), 5.70, 11.40, 8.00),
+    # The 2027 caps are from transport.vic.gov.au's "Annual fare change". It doesn't give
+    # the 2-hour fare: this is half the weekday cap, as in every table before it.
+    FareTable(date(2027, 1, 2), date(2027, 12, 31), 5.80, 11.60, 8.40),
 )
-# Fares from 2 January 2027 aren't published yet: add them here when they are.
 
 # The Free Tram Zone, drawn just outside its edge stops (the CBD between Flinders,
 # Spring, La Trobe and Spencer Streets, Queen Victoria Market on Elizabeth St, and
@@ -89,9 +92,12 @@ def estimate(day, legs, station):
     regional = any(leg.network == "V/Line" for leg in legs) and any(
         _km((s.lat, s.lon), CITY) > REGIONAL_KM for s in stops)
     if regional:
-        return (f"up to ${table.daily:.2f}",
-                f"full-fare myki estimate: regional fares are capped at the daily fare "
-                f"of ${table.daily:.2f}{suffix}; concession half")
+        weekend = day.weekday() >= 5          # public holidays aren't worked out
+        cap = table.weekend if weekend else table.daily
+        return (f"up to ${cap:.2f}",
+                f"full-fare myki estimate: regional fares are capped at the "
+                f"{'weekend ' if weekend else ''}daily fare of ${cap:.2f}{suffix}; "
+                "concession half")
     return (f"${table.two_hour:.2f}",
             f"full-fare myki 2-hour fare{suffix}; concession half, under-18s free with a "
             "Youth myki, and metro trains before 7:15 on weekdays are free")

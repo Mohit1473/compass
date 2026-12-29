@@ -29,7 +29,8 @@ class Fares(unittest.TestCase):
         self.assertEqual(table_for(date(2026, 12, 24)).two_hour, 2.85)   # half price
         self.assertEqual(table_for(date(2027, 1, 1)).two_hour, 2.85)     # last day of it
         self.assertEqual(table_for(date(2026, 3, 2)).two_hour, 5.70)
-        self.assertIsNone(table_for(date(2027, 1, 2)))                   # not published yet
+        self.assertEqual(table_for(date(2027, 1, 2)).two_hour, 5.80)     # full price again
+        self.assertIsNone(table_for(date(2028, 1, 1)))                   # not published yet
 
     def test_free_tram_zone(self):
         self.assertTrue(in_free_tram_zone(*STOPS["fss"]))
@@ -49,4 +50,11 @@ class Fares(unittest.TestCase):
                          "up to $5.70")
         # A train inside the zone isn't free: the zone is for trams only.
         self.assertEqual(estimate(day, [leg("fss", "mc", "Metro")], station)[0], "$2.85")
-        self.assertIsNone(estimate(date(2027, 2, 1), train_then_tram, station))
+        self.assertIsNone(estimate(date(2028, 2, 1), train_then_tram, station))
+
+    def test_regional_trips_have_a_lower_cap_at_the_weekend(self):
+        trip = [leg("geelong", "sx", "V/Line")]
+        for day, price in ((date(2026, 12, 26), "up to $4.00"),      # a Saturday, half price
+                           (date(2027, 1, 2), "up to $8.40"),        # Saturday
+                           (date(2027, 1, 4), "up to $11.60")):      # Monday
+            self.assertEqual(estimate(day, trip, station)[0], price)
