@@ -63,10 +63,10 @@ def make_handler(app, trust_proxy=False, frame_ancestors="'self'", quiet=False):
                        "application/json; charset=utf-8")
 
         def _visitor(self):
-            if trust_proxy:
-                forwarded = self.headers.get("X-Forwarded-For", "")
-                if forwarded.strip():
-                    return forwarded.split(",")[0].strip()[:64]
+            # Render's proxy sets this header itself. X-Forwarded-For can start with
+            # whatever the visitor sent, so it would let them dodge the limits.
+            if trust_proxy and self.headers.get("CF-Connecting-IP", "").strip():
+                return self.headers["CF-Connecting-IP"].strip()[:64]
             return self.client_address[0]
 
         def do_GET(self):
