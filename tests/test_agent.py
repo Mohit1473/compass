@@ -191,6 +191,23 @@ class TestTools(unittest.TestCase):
                            ("2025-01-04", "Saturday 04 January 2025")):
             self.assertEqual(tools.plan_trip("Alpha", "Central", "07:30", sent)["date"], used)
 
+    def test_a_leaving_time_long_passed_today_means_tomorrow(self):
+        night = Tools(TT, None, None, now=lambda: NOW.replace(hour=22))      # Monday
+        said = "08:00 has passed today, so this is for tomorrow"
+        for day in (None, "2026-12-21"):
+            r = night.plan_trip("Alpha", "Central", "08:00", day)
+            self.assertEqual(r["date"], "Tuesday 22 December 2026")
+            self.assertEqual(r["station_notes"], [said])
+        self.assertEqual(night.next_departures("Alpha", None, "08:00")["station_notes"], [said])
+        # Just gone, still to come, or another day: as asked.
+        for now, sent, used in ((NOW.replace(hour=8, minute=20), None, "Monday 21"),
+                                (NOW, None, "Monday 21"),
+                                (NOW.replace(hour=22), "2026-12-23", "Wednesday 23")):
+            r = Tools(TT, None, None, now=lambda now=now: now).plan_trip(
+                "Alpha", "Central", "08:00", sent)
+            self.assertEqual(r["date"], f"{used} December 2026")
+            self.assertNotIn("station_notes", r)
+
 
 class TestGuard(unittest.TestCase):
     DATA = {"options": [{"departs": "07:41", "arrives": "08:17", "duration": "36 min",
