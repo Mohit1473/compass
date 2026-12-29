@@ -557,11 +557,14 @@ class App:
             if go:
                 arrive = datetime.combine(start.date(), dtime(*map(int, go["arrives"].split(":"))),
                                           tzinfo=TZ)
+                if arrive < start:                 # gets there after midnight
+                    arrive += timedelta(days=1)
                 back = arrive + timedelta(hours=plan["hours"])
+                next_day = " the next day" if back.date() > start.date() else ""
                 try:
                     found = tools.plan_trip(d.name, origin, back.strftime("%H:%M"),
-                                            start.date().isoformat())
-                    home = {"after": _clock(back),
+                                            back.date().isoformat())
+                    home = {"after": _clock(back) + next_day,
                             "trips": [_trip_line(o) for o in found.get("options", [])[:3]]}
                 except ToolError:
                     home = None
