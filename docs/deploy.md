@@ -19,9 +19,12 @@ API keys are entered in Render's dashboard, never stored in the repository.
    site is live at `https://compass-xxxx.onrender.com` (Render shows the address).
 
 Every push to `main` redeploys automatically, which also refreshes the timetable. PTV
-publishes a new timetable weekly and Compass keeps six weeks of it, so redeploy at least
-every few weeks: **Manual Deploy → Deploy latest commit** rebuilds it without a code
-change.
+publishes a new timetable weekly and Compass keeps six weeks of it, so
+[`refresh-timetable.yml`](../.github/workflows/refresh-timetable.yml) redeploys it every
+Thursday. It needs the service's deploy hook (Render: **Settings → Deploy Hook**) saved in
+GitHub as the secret `RENDER_DEPLOY_HOOK` (**Settings → Secrets and variables → Actions**).
+GitHub pauses scheduled jobs after 60 days without activity in the repository; turn it
+back on in the **Actions** tab, or use Render's **Manual Deploy → Deploy latest commit**.
 
 **What to expect on the free plan:** the service sleeps after 15 minutes without
 visitors and takes about a minute to wake; it has 512 MB of memory and a tenth of a CPU,
