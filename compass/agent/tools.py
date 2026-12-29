@@ -34,6 +34,7 @@ TRAM_STOP_USE_KM = 0.8      # ...and one is used instead of a station further th
 STATION_FAR_KM = 1.5        # this from the suburb's centre
 DEADLINE_PAGES = 6        # extra searches to reach a deadline on busy lines
 LIVE_WINDOW = timedelta(minutes=90)
+PASSED = timedelta(hours=1)     # "at 8" asked this long after 8 means tomorrow
 
 
 class ToolError(ValueError):
@@ -364,6 +365,16 @@ class Tools:
                      "isn't included.")
         return note
 
+    def _day_for(self, hhmm_text, day_text, notes):
+        """The day for a leaving time: tomorrow when that time has long passed today ("at
+        8 am" asked at night), with a note saying so. Else the day given."""
+        now = self.now()
+        when = self._when(hhmm_text, day_text)
+        if not hhmm_text or when.date() != now.date() or when > now - PASSED:
+            return day_text
+        notes.append(f"{hhmm(when)} has passed today, so this is for tomorrow")
+        return (now.date() + timedelta(days=1)).isoformat()
+
     def _this_time_around(self, day, today):
         """Late in December, "4 January" is next year's, but the AI may send this year's.
         A date that has passed is read as next year's when the timetable has that day."""
@@ -503,11 +514,13 @@ class Tools:
 
     def plan_trip(self, origin, destination, leave_after=None, date=None, arrive_by=None):
         notes = []
+        date = self._day_for(leave_after, date, notes)
         here = HERE.match(origin.strip()) if isinstance(origin, str) else None
         if here and not self._street(destination):
             choices = self._here_choices(float(here[1]), float(here[2]))
             if len(choices) > 1:
-                return self._trip_from_here(choices, destination, leave_after, date, arrive_by)
+                return self._trip_from_here(choices, destination, leave_after, date, arrive_by,
+                                            notes)
         o_street, d_street = self._street(origin), self._street(destination)
         o = None if o_street else self._station(origin, notes)
         d = None if d_street else self._station(destination, notes)
@@ -528,10 +541,9 @@ class Tools:
                                            f"the nearest to {o.name}"))
         return self._trip_result(o, d, journeys, when, deadline, notes)
 
-    def _trip_from_here(self, choices, destination, leave_after, date, arrive_by):
+    def _trip_from_here(self, choices, destination, leave_after, date, arrive_by, notes):
         """From the user's location with a tram stop and a train station both a short walk
         away: plan from each, counting the walk, and keep the better trip."""
-        notes = []
         d = self._station(destination, notes)
         best = None
         for stop, metres in choices:
@@ -721,7 +733,7 @@ class Tools:
             s = self._station(station, notes)
         if line is not None:
             line = self._line(line)
-        when = self._when(after)
+        when = self._when(after, self._day_for(after, None, notes))
         legs = self.tt.departures(s.station_id, when, limit=MAX_RESULTS, line=line)
         soon = self.now() + LIVE_WINDOW
         trips, live_note = self._live_trips(when.date()) \
