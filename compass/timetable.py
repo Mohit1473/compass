@@ -62,6 +62,9 @@ CREATE INDEX trips_block ON trips (block_id);
 """
 # A station served by at least this many lines counts as an interchange.
 HUB_MIN_LINES = 4
+# So does one with two lines where at least this many trains start or end: branch-line
+# trains stop short there (Camberwell for Alamein, Newport for Williamstown).
+HUB_MIN_ENDS = 20
 # Places this close are linked by a walk (a tram stop beside a station, the corners of
 # one intersection). Walking time: straight line x 1.3 for real streets, at 1.2 m/s,
 # plus a minute to cross roads and find the platform.
@@ -185,7 +188,11 @@ def build(zip_paths, db_path, since=None, until=None):
                 " JOIN trips t USING (trip_id) JOIN routes r USING (route_id)"
                 " WHERE r.replacement = 0 AND st.station_id IN"
                 " (SELECT station_id FROM stations WHERE mode = 'train')"
-                " GROUP BY st.station_id HAVING COUNT(DISTINCT r.line) >= ?", (HUB_MIN_LINES,))
+                " GROUP BY st.station_id HAVING COUNT(DISTINCT r.line) >= ?"
+                " OR (COUNT(DISTINCT r.line) >= 2 AND SUM(st.seq IN"
+                "  ((SELECT MIN(seq) FROM stop_times f WHERE f.trip_id = st.trip_id),"
+                "   (SELECT MAX(seq) FROM stop_times l WHERE l.trip_id = st.trip_id))) >= ?)",
+                (HUB_MIN_LINES, HUB_MIN_ENDS))
             # The network map: each line's stretches between neighbouring stops.
             db.executemany("INSERT INTO segments VALUES (?,?,?,?)", segments(db))
             summary = {
@@ -329,8 +336,9 @@ def metres_between(lat1, lon1, lat2, lon2):
 
 
 def _walks(places):
-    """(a, b, seconds) both ways for places within WALK_MAX_METRES of each other, not
-    counting a train station and its own platforms (those are already one place)."""
+    """(a, b, seconds) both ways for places within WALK_MAX_METRES of each other. That
+    includes the two pairs of joined stations where the Metro Tunnel meets the other
+    lines: Flinders Street and Town Hall, Melbourne Central and State Library."""
     out = []
     cells = {}
     for p in places:                       # a coarse grid keeps this fast
@@ -340,7 +348,7 @@ def _walks(places):
                 for q in cells.get((cy + dy, cx + dx), [])]
         for a in here:
             for b in near:
-                if a[0] >= b[0] or (a[4] == "train" and b[4] == "train"):
+                if a[0] >= b[0]:
                     continue
                 m = metres_between(a[2], a[3], b[2], b[3])
                 if m <= WALK_MAX_METRES:
@@ -1116,10 +1124,11 @@ class Timetable:
         found = self._journeys(origin_id, destination_id, after, window_minutes, limit,
                                include_replacement, max_changes)
         modes = {self.station_mode(origin_id), self.station_mode(destination_id)}
-        if modes == {"train"}:
-            return found
-        starts = [(origin_id, 0)] + self._end_walks(origin_id)
-        ends = [(destination_id, 0)] + self._end_walks(destination_id)
+        # Between train stations, only the walk to a joined station (Town Hall is a few
+        # minutes from Flinders Street): never a tram stop.
+        walks = self._joined if modes == {"train"} else self._end_walks
+        starts = [(origin_id, 0)] + walks(origin_id)
+        ends = [(destination_id, 0)] + walks(destination_id)
         for o, w1 in starts:
             for d, w2 in ends:
                 if (o, d) == (origin_id, destination_id) or o == d:
@@ -1131,6 +1140,10 @@ class Timetable:
                     found.append(Journey(j.legs, (origin_id, o, w1) if w1 else None,
                                          (d, destination_id, w2) if w2 else None))
         return self._best(found)[:limit]
+
+    def _joined(self, station_id):
+        """Train stations a short walk away: [(station, walking seconds)]."""
+        return [w for w in self.walks(station_id) if self.station_mode(w[0]) == "train"]
 
     # Nearby stops tried at each end of a tram trip (nearest first).
     WALK_ENDS = 2
@@ -1285,7 +1298,8 @@ class Timetable:
         after `after`: {station_id: arrival datetime} for those reached within `minutes`
         (the wait for the first train included). Trains and replacement buses only (no
         trams), with the same change times as journeys: 2 minutes, 5 between Metro and
-        V/Line, none when the same train carries on under a new number.
+        V/Line, none when the same train carries on under a new number, plus the walk
+        between joined stations (Flinders Street and Town Hall).
         One pass over the trains leaving in the window, earliest first (a connection
         scan), so every station is worked out together in well under a second."""
         if after.tzinfo is None:
@@ -1325,6 +1339,8 @@ class Timetable:
         connections.sort()
         best = {origin_id: 0}            # station -> seconds after `after`
         came = {origin_id: None}         # station -> (trip, block, network, arrived)
+        for near, secs in self._joined(origin_id):
+            best[near], came[near] = secs, None
         boarded = set()
         stay = self.STAY_ON_SECONDS
         change = int(self.MIN_CHANGE.total_seconds())
@@ -1347,6 +1363,9 @@ class Timetable:
                 boarded.add(trip)
             if arr < best.get(b, 1 << 30):
                 best[b], came[b] = arr, (trip, block, network, arr)
+                for near, secs in self._joined(b):
+                    if arr + secs < best.get(near, 1 << 30):
+                        best[near], came[near] = arr + secs, (None, "", network, arr + secs)
         limit = minutes * 60
         return {sid: (base + timedelta(seconds=secs)).astimezone(TZ)
                 for sid, secs in best.items() if sid != origin_id and secs <= limit}

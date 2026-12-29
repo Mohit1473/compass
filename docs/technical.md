@@ -233,7 +233,9 @@ python -m compass.web            # then open http://localhost:8000
   allows for it, and a walk is never "stay on the same train"), and a trip that starts
   or ends by tram can begin or end with a walk to the nearest two stops, or to the
   nearest train station within a walk (RMIT's stop is 211 m from Melbourne Central:
-  a walk, not a one-stop tram ride). Interchanges ("hubs") stay train stations, so busy
+  a walk, not a one-stop tram ride). Two pairs of train stations are linked too, where
+  the Metro Tunnel meets the other lines: Flinders Street and Town Hall, Melbourne
+  Central and State Library. Interchanges ("hubs") stay train stations, so busy
   city tram stops don't slow every search.
 - **Finding tram stops.** Street names match in any order ("Swanston St/Collins St"
   finds "Collins St/Swanston St #11"), streets typed in PTV's order win between two
