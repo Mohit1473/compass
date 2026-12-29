@@ -183,6 +183,14 @@ class TestTools(unittest.TestCase):
         self.assertIn("no train line or tram route called",
                       tools().call("line_status", {"line": "96"})["error"])
 
+    def test_a_date_that_has_passed_is_next_years_if_the_timetable_has_it(self):
+        tools = Tools(TT, None, None, now=lambda: NOW)            # 21 December 2026
+        for sent, used in (("2026-01-04", "Monday 04 January 2027"),
+                           ("2027-01-04", "Monday 04 January 2027"),
+                           ("2026-12-20", "Sunday 20 December 2026"),       # yesterday
+                           ("2025-01-04", "Saturday 04 January 2025")):
+            self.assertEqual(tools.plan_trip("Alpha", "Central", "07:30", sent)["date"], used)
+
 
 class TestGuard(unittest.TestCase):
     DATA = {"options": [{"departs": "07:41", "arrives": "08:17", "duration": "36 min",
