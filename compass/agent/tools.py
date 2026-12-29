@@ -364,6 +364,15 @@ class Tools:
                      "isn't included.")
         return note
 
+    def _this_time_around(self, day, today):
+        """Late in December, "4 January" is next year's, but the AI may send this year's.
+        A date that has passed is read as next year's when the timetable has that day."""
+        if day < today and (day.month, day.day) != (2, 29):
+            later = day.replace(year=day.year + 1)
+            if later >= today and self.tt.covers(later):
+                return later
+        return day
+
     def _when(self, hhmm_text, day_text=None):
         now = self.now()
         day = now.date()
@@ -372,6 +381,7 @@ class Tools:
                 day = date.fromisoformat(_text_arg(day_text, "date"))
             except ValueError:
                 raise ToolError("date must be YYYY-MM-DD")
+            day = self._this_time_around(day, now.date())
         if not hhmm_text:
             return now if day == now.date() else datetime.combine(day, time(0, 0), tzinfo=TZ)
         m = re.fullmatch(r"(\d{1,2}):(\d{2})", _text_arg(hhmm_text, "time"))
