@@ -1,0 +1,26 @@
+# Redeploys Compass every week. Each deploy downloads PTV's latest timetable, and
+# Compass keeps only six weeks of it, so without this the site runs out of train times.
+name: Refresh the timetable
+
+on:
+  schedule:
+    - cron: "17 16 * * 3"    # Wednesday 16:17 UTC: early Thursday in Melbourne
+  workflow_dispatch:         # and a button in the Actions tab
+
+permissions: {}
+
+jobs:
+  redeploy:
+    name: Redeploy on Render
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Ask Render for a new deploy
+        env:
+          HOOK: ${{ secrets.RENDER_DEPLOY_HOOK }}    # a secret address: never print it
+        run: |
+          if [ -z "$HOOK" ]; then
+            echo "Add the RENDER_DEPLOY_HOOK secret first (see docs/deploy.md)."
+            exit 1
+          fi
+          curl --fail --silent --show-error --retry 3 --output /dev/null --request POST "$HOOK"
