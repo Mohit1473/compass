@@ -7,6 +7,7 @@ import unittest
 import urllib.error
 from datetime import date, datetime
 from pathlib import Path
+from unittest import mock
 
 from compass import pois
 from compass.agent.tools import Tools
@@ -407,6 +408,16 @@ class TestEndpoints(unittest.TestCase):
         body = app.dayout("v", {"from": "Alpha", "to": "Bravo", "time": "07:55",
                                 "date": "2026-12-21", "stay": "half"}).body
         self.assertEqual(body["one_stop_on"], [])         # full days only
+
+    def test_day_out_past_midnight_goes_home_the_next_day(self):
+        app = map_app(self.places)
+        with mock.patch.object(app.map_tools, "plan_trip",
+                               wraps=app.map_tools.plan_trip) as plan:
+            body = app.dayout("v", {"from": "Alpha", "to": "Central", "time": "23:00",
+                                    "date": "2026-12-21", "stay": "full"}).body
+        self.assertEqual(body["go"]["arrives"], "00:50")          # Tuesday the 22nd
+        self.assertEqual(body["home"]["after"], "7:50 am the next day")
+        self.assertEqual(plan.call_args.args, ("Central", "Alpha", "07:50", "2026-12-22"))
 
     def test_day_out_needs_places_and_a_destination(self):
         self.assertEqual(map_app().dayout("v", {"from": "Alpha", "to": "Central"}).status, 503)
