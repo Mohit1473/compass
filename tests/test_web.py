@@ -12,7 +12,7 @@ from pathlib import Path
 from compass.agent.tools import Tools
 from compass.config import TZ
 from compass.timetable import Timetable, build
-from compass.web import App, Limiter, Sessions, cards, line_colours
+from compass.web import App, Limiter, Reply, Sessions, cards, line_colours
 from compass.web.server import FILES, STATIC, serve
 from tests.fixtures import build_vline_zip, build_zip
 
@@ -374,6 +374,31 @@ class TestPlaceSuggestions(unittest.TestCase):
             httpd.server_close()
         self.assertEqual(res.status, 200)
         self.assertEqual(data["places"][0], {"name": "Alpha", "kind": "Station"})
+
+
+class TestVisitorAddress(unittest.TestCase):
+    def ask_from(self, trust_proxy, headers):
+        """The address the limits use for a request with these headers."""
+        seen = []
+        app = make_app()
+        app.places = lambda visitor, text: seen.append(visitor) or Reply(200, {})
+        httpd = serve(app, "127.0.0.1", 0, trust_proxy=trust_proxy, quiet=True)
+        threading.Thread(target=httpd.serve_forever, daemon=True).start()
+        try:
+            conn = http.client.HTTPConnection("127.0.0.1", httpd.server_address[1], timeout=10)
+            conn.request("GET", "/api/places?q=a", headers=headers)
+            conn.getresponse().read()
+            conn.close()
+        finally:
+            httpd.shutdown()
+            httpd.server_close()
+        return seen[0]
+
+    def test_a_made_up_address_does_not_dodge_the_limits(self):
+        real, fake = {"CF-Connecting-IP": "203.0.113.9"}, {"X-Forwarded-For": "1.2.3.4"}
+        self.assertEqual(self.ask_from(True, real | fake), "203.0.113.9")
+        self.assertEqual(self.ask_from(True, fake), "127.0.0.1")
+        self.assertEqual(self.ask_from(False, real), "127.0.0.1")       # no proxy to trust
 
 
 class TestTripBoxesInChat(unittest.TestCase):
